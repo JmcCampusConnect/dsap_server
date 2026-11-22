@@ -42,6 +42,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 
 class ValidateTokenSerializer(serializers.Serializer):
+    valid = serializers.BooleanField(default=True)
     username = serializers.CharField()
     email = serializers.EmailField(allow_null=True, allow_blank=True)
     student_name = serializers.CharField(allow_null=True, allow_blank=True)

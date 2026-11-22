@@ -98,6 +98,11 @@ class ImpersonationBackendTests(TestCase):
         self.assertIn("session_id", res.data)
         self.assertEqual(res.data["target"]["id"], self.student.id)
         self.assertEqual(res.data["target"]["role_name"], Roles.STUDENT)
+        self.assertEqual(res.data["username"], self.student.username)
+        self.assertEqual(res.data["role"], Roles.STUDENT)
+        self.assertTrue(res.data["impersonation"]["active"])
+        self.assertIn("menus", res.data)
+        self.assertIn("capabilities", res.data)
 
         # Check DB session
         session = ImpersonationSession.objects.get(id=res.data["session_id"])
@@ -776,3 +781,118 @@ class ImpersonationContextSwitchTests(TestCase):
         self.assertEqual(log.impersonator_id, str(self.admin.id))
         self.assertEqual(log.impersonator_name, self.admin.username)
         self.assertEqual(log.changes["target_user_id"], self.student.id)
+
+
+class ImpersonationValidateWithCookieTests(TestCase):
+    """Proves ValidateTokenView resolves the user from the Bearer token (target),
+    NOT the admin refresh cookie, even when the admin cookie is still on the client."""
+
+    def setUp(self):
+        cache.clear()
+        self.role_sys_admin = Role.objects.create(name=Roles.SYSTEM_ADMIN)
+        self.role_student = Role.objects.create(name=Roles.STUDENT)
+        self.role_dept_admin = Role.objects.create(name=Roles.SERVICE_DEPT_ADMIN)
+        self.role_dept_staff = Role.objects.create(name=Roles.SERVICE_DEPT_STAFF)
+
+        self.admin = User.objects.create(
+            username="sysadmin", email="sysadmin@example.test",
+            password_hash=make_password("password123"), role_id=self.role_sys_admin, is_active=True)
+        self.student = User.objects.create(
+            username="student1", email="student1@example.test",
+            password_hash=make_password("password123"), role_id=self.role_student, is_active=True)
+        self.dept_admin = User.objects.create(
+            username="deptadmin", email="deptadmin@example.test",
+            password_hash=make_password("password123"), role_id=self.role_dept_admin, is_active=True)
+        self.dept_staff = User.objects.create(
+            username="deptstaff", email="deptstaff@example.test",
+            password_hash=make_password("password123"), role_id=self.role_dept_staff, is_active=True)
+
+        self.client = APIClient()
+
+    def _login_and_get_token(self, user):
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": user.username, "password": "password123"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        # The admin refresh cookie is now stored on this client (page-refresh path).
+        return res.data["access"]
+
+    def _auth_header(self, token):
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_validate_returns_target_not_admin_with_cookie_present_student(self):
+        admin_token = self._login_and_get_token(self.admin)  # admin cookie set on client
+        start_res = self.client.post(
+            "/api/auth/impersonate/",
+            {"target_user_id": self.student.id, "reason": "Validate-with-cookie proof"},
+            format="json",
+            **self._auth_header(admin_token),
+        )
+        self.assertEqual(start_res.status_code, 200)
+        imp_token = start_res.data["access"]
+
+        # Validate with the impersonation Bearer token while the admin cookie is
+        # still on the client. Backend must resolve user from the Bearer token.
+        val_res = self.client.get("/api/auth/validate/", **self._auth_header(imp_token))
+        self.assertEqual(val_res.status_code, 200)
+        self.assertEqual(val_res.data["username"], self.student.username)
+        self.assertEqual(val_res.data["role"], Roles.STUDENT)
+        self.assertIn("student_home", val_res.data["menus"])
+        self.assertNotIn("dashboard", val_res.data["menus"])
+        self.assertNotIn("user_management", val_res.data["menus"])
+        self.assertIsNotNone(val_res.data["impersonation"])
+        self.assertTrue(val_res.data["impersonation"]["active"])
+        self.assertEqual(val_res.data["impersonation"]["impersonator"]["username"], self.admin.username)
+        self.assertIsNotNone(val_res.data["impersonation"]["expires_at"])
+
+    def test_validate_returns_target_not_admin_with_cookie_present_dept_roles(self):
+        admin_token = self._login_and_get_token(self.admin)
+        for target, expected_role, expected_menu in [
+            (self.dept_admin, Roles.SERVICE_DEPT_ADMIN, "service_management"),
+            (self.dept_staff, Roles.SERVICE_DEPT_STAFF, "service_management"),
+        ]:
+            start_res = self.client.post(
+                "/api/auth/impersonate/",
+                {"target_user_id": target.id, "reason": "Dept role validate"},
+                format="json",
+                **self._auth_header(admin_token),
+            )
+            self.assertEqual(start_res.status_code, 200)
+            imp_token = start_res.data["access"]
+
+            val_res = self.client.get("/api/auth/validate/", **self._auth_header(imp_token))
+            self.assertEqual(val_res.status_code, 200)
+            self.assertEqual(val_res.data["username"], target.username)
+            self.assertEqual(val_res.data["role"], expected_role)
+            self.assertIn(expected_menu, val_res.data["menus"])
+            self.assertIsNotNone(val_res.data["impersonation"])
+            self.assertEqual(val_res.data["impersonation"]["impersonator"]["id"], self.admin.id)
+
+    def test_validate_without_bearer_returns_401_even_with_admin_cookie(self):
+        # Page-refresh path: admin cookie present, no impersonation Bearer token.
+        # Must NOT return the target / impersonation metadata.
+        self._login_and_get_token(self.admin)  # sets admin cookie on client
+        res = self.client.get("/api/auth/validate/")
+        self.assertEqual(res.status_code, 401)
+
+    def test_expired_impersonation_token_rejected_even_with_admin_cookie(self):
+        admin_token = self._login_and_get_token(self.admin)
+        start_res = self.client.post(
+            "/api/auth/impersonate/",
+            {"target_user_id": self.student.id, "reason": "Expired token proof"},
+            format="json",
+            **self._auth_header(admin_token),
+        )
+        self.assertEqual(start_res.status_code, 200)
+        imp_token = start_res.data["access"]
+        session_id = start_res.data["session_id"]
+
+        ImpersonationSession.objects.filter(id=session_id).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+
+        res = self.client.get("/api/auth/validate/", **self._auth_header(imp_token))
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data.get("code"), "impersonation_ended")

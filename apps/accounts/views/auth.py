@@ -70,6 +70,75 @@ def _set_refresh_cookie(
     )
 
 
+def build_session_payload(user: User, access_payload: dict) -> dict:
+    if not user.is_active:
+        raise ValidationError("User account is inactive")
+
+    student = getattr(user, 'student', None)
+    role_name = user.role_name or ""
+    department = ""
+    department_name = None
+    degree = None
+    branch = None
+
+    if role_name == "STUDENT":
+        academic_department = getattr(student, 'academic_department', None)
+        if academic_department:
+            department_name = academic_department.code
+            degree = academic_department.degree
+            branch = academic_department.branch
+            department = ' - '.join(
+                part for part in (
+                    academic_department.code,
+                    academic_department.degree,
+                    academic_department.branch,
+                ) if part
+            )
+    elif role_name in ("SYSTEM_ADMIN", "SERVICE_DEPT_ADMIN", "SERVICE_DEPT_STAFF"):
+        if user.service_department_id:
+            department = user.service_department_id.name
+
+    impersonation_info = None
+    if access_payload.get('is_impersonation'):
+        impersonation_info = {
+            'active': True,
+            'session_id': access_payload.get('impersonation_session_id'),
+            'impersonator': {
+                'id': access_payload.get('impersonator_id'),
+                'username': access_payload.get('impersonator_name'),
+            },
+            'expires_at': access_payload.get('exp'),
+        }
+
+    data = {
+        'valid': True,
+        'username': user.username,
+        'email': user.email,
+        'student_name': student.name if student else None,
+        'register_number': student.register_number if student else None,
+        'mobile_number': student.mobile_number if student else None,
+        'year_of_admission': student.year_of_admission if student else None,
+        'dob': student.dob if student else None,
+        'section': student.section if student else None,
+        'stream': student.stream if student else None,
+        'role': role_name,
+        'role_id': user.role_id.id if user.role_id else None,
+        'service_department_id': getattr(user.service_department_id, 'id', None) if user.service_department_id else None,
+        'is_active': user.is_active,
+        'department': department,
+        'department_name': department_name,
+        'degree': degree,
+        'branch': branch,
+        'menus': get_accessible_menus(role_name),
+        'capabilities': get_capabilities(role_name),
+        'session_started_at': access_payload.get('session_started_at'),
+        'impersonation': impersonation_info,
+    }
+    serializer = ValidateTokenSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    return dict(serializer.validated_data)
+
+
 class LoginView(TokenObtainPairView):
 
     serializer_class = CustomTokenObtainPairSerializer
@@ -131,84 +200,9 @@ class ValidateTokenView(APIView):
 
     def get(self, request):
         user = request.user
-
-        if not user.is_active:
-            return Response(
-                {"detail": "User account is inactive"},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
         access_payload = request.auth.payload
-        session_started_at = access_payload.get('session_started_at')
-
-        student = getattr(user, 'student', None)
-
-        role_name = user.role_name or ""
-        department = ""
-        department_name = None
-        degree = None
-        branch = None
-        if role_name == "STUDENT":
-            academic_department = None
-            if student:
-                academic_department = student.academic_department_id
-            if academic_department:
-                department_name = academic_department.code
-                degree = academic_department.degree
-                branch = academic_department.branch
-                department = ' - '.join(
-                    part for part in (
-                        academic_department.code,
-                        academic_department.degree,
-                        academic_department.branch,
-                    ) if part
-                )
-        elif role_name in ("SYSTEM_ADMIN", "SERVICE_DEPT_ADMIN", "SERVICE_DEPT_STAFF"):
-            if user.service_department_id:
-                department = user.service_department_id.name
-
-        menus = get_accessible_menus(role_name)
-        capabilities = get_capabilities(role_name)
-
-        impersonation_info = None
-        if access_payload.get('is_impersonation'):
-            impersonation_info = {
-                'active': True,
-                'session_id': access_payload.get('impersonation_session_id'),
-                'impersonator': {
-                    'id': access_payload.get('impersonator_id'),
-                    'username': access_payload.get('impersonator_name'),
-                },
-                'expires_at': access_payload.get('exp'),
-            }
-
-        data = {
-            'username': user.username,
-            'email': user.email,
-            'student_name': student.name if student else None,
-            'register_number': student.register_number if student else None,
-            'mobile_number': student.mobile_number if student else None,
-            'year_of_admission': student.year_of_admission if student else None,
-            'dob': student.dob if student else None,
-            'section': student.section if student else None,
-            'stream': student.stream if student else None,
-            'role': role_name,
-            'role_id': user.role_id.id if user.role_id else None,
-            'service_department_id': getattr(user.service_department_id, 'id', None) if user.service_department_id else None,
-            'is_active': user.is_active,
-            'department': department,
-            'department_name': department_name,
-            'degree': degree,
-            'branch': branch,
-            'menus': menus,
-            'capabilities': capabilities,
-            'session_started_at': session_started_at,
-            'impersonation': impersonation_info,
-        }
-
-        serializer = ValidateTokenSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        data = build_session_payload(user, access_payload)
+        return Response(data, status=status.HTTP_200_OK)
 
 
 class CookieTokenRefreshView(APIView):
@@ -486,19 +480,18 @@ class ImpersonateView(APIView):
             impersonator_name=request.user.username,
         )
 
-        return Response(
-            {
-                'access': str(token),
-                'expires_at': int(token['exp']),
-                'session_id': session.id,
-                'target': {
-                    'id': target_user.id,
-                    'username': target_user.username,
-                    'role_name': target_user.role_name,
-                },
+        payload = build_session_payload(target_user, token.payload)
+        payload.update({
+            'access': str(token),
+            'expires_at': int(token['exp']),
+            'session_id': session.id,
+            'target': {
+                'id': target_user.id,
+                'username': target_user.username,
+                'role_name': target_user.role_name,
             },
-            status=status.HTTP_200_OK,
-        )
+        })
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 class ImpersonateExitView(APIView):
