@@ -6,6 +6,7 @@ from ..views import (
     CookieTokenRefreshView,
     LogoutAllView,
     ImpersonateView,
+    ImpersonationRefreshView,
     ImpersonateExitView,
 )
 
@@ -18,5 +19,6 @@ urlpatterns = [
     path("logout/", LogoutView.as_view(), name="logout"),
     path("logout-all/", LogoutAllView.as_view(), name="logout-all"),
     path("impersonate/", ImpersonateView.as_view(), name="impersonate"),
+    path("impersonate/refresh/", ImpersonationRefreshView.as_view(), name="impersonate-refresh"),
     path("impersonate/exit/", ImpersonateExitView.as_view(), name="impersonate-exit"),
 ]

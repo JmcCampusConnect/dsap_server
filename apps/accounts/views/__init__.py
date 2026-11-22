@@ -5,6 +5,7 @@ from .auth import (
     CookieTokenRefreshView,
     LogoutAllView,
     ImpersonateView,
+    ImpersonationRefreshView,
     ImpersonateExitView,
 )
 from .user import UserViewSet

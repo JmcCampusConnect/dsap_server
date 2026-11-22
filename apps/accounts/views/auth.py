@@ -15,7 +15,11 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
 
-from apps.accounts.tokens import CustomRefreshToken, build_impersonation_access_token
+from apps.accounts.tokens import (
+    CustomRefreshToken,
+    build_impersonation_access_token,
+    build_impersonation_refresh_token,
+)
 from apps.audit.models import AuditLog
 from ..serializers import CustomTokenObtainPairSerializer, ValidateTokenSerializer, ImpersonateStartSerializer
 from ..role_constants import Roles, get_accessible_menus, get_capabilities
@@ -36,6 +40,15 @@ else:
     TAB_REFRESH_COOKIE_PATH = "/api/auth/"
     COOKIE_SECURE = True
 
+if settings.DEBUG:
+    IMPERSONATION_REFRESH_COOKIE_NAME = "impersonation_refresh"
+    IMPERSONATION_REFRESH_TAB_COOKIE_PREFIX = "impersonation_refresh"
+else:
+    IMPERSONATION_REFRESH_COOKIE_NAME = "__Secure-impersonation-refresh"
+    IMPERSONATION_REFRESH_TAB_COOKIE_PREFIX = "__Secure-impersonation-refresh"
+
+IMPERSONATION_REFRESH_COOKIE_PATH = "/api/auth/impersonate/"
+
 
 def _get_refresh_cookie_name(request) -> str:
     tab_id = request.headers.get("X-Auth-Tab-ID")
@@ -50,6 +63,15 @@ def _get_refresh_cookie_path(cookie_name: str) -> str:
     if cookie_name.startswith(f"{TAB_REFRESH_COOKIE_PREFIX}-"):
         return TAB_REFRESH_COOKIE_PATH
     return REFRESH_COOKIE_PATH
+
+
+def _get_impersonation_refresh_cookie_name(request) -> str:
+    tab_id = request.headers.get("X-Auth-Tab-ID")
+    if tab_id is None:
+        return IMPERSONATION_REFRESH_COOKIE_NAME
+    if not re.fullmatch(r"[0-9a-f]{32}", tab_id):
+        raise ValidationError("Invalid authentication tab identifier.")
+    return f"{IMPERSONATION_REFRESH_TAB_COOKIE_PREFIX}-{tab_id}"
 
 
 def _set_refresh_cookie(
@@ -68,6 +90,15 @@ def _set_refresh_cookie(
         samesite="Strict",
         path=cookie_path,
     )
+
+
+def _impersonation_refresh_error(cookie_name: str, detail: str, code: str):
+    response = Response(
+        {"detail": detail, "code": code},
+        status=status.HTTP_401_UNAUTHORIZED,
+    )
+    response.delete_cookie(cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH)
+    return response
 
 
 def build_session_payload(user: User, access_payload: dict) -> dict:
@@ -491,6 +522,132 @@ class ImpersonateView(APIView):
                 'role_name': target_user.role_name,
             },
         })
+        refresh_token = build_impersonation_refresh_token(
+            target_user=target_user,
+            admin_user=request.user,
+            session=session,
+        )
+        response = Response(payload, status=status.HTTP_200_OK)
+        _set_refresh_cookie(
+            response,
+            str(refresh_token),
+            max_age=max(1, int((session.expires_at - timezone.now()).total_seconds())),
+            cookie_name=_get_impersonation_refresh_cookie_name(request),
+            cookie_path=IMPERSONATION_REFRESH_COOKIE_PATH,
+        )
+        return response
+
+
+class ImpersonationRefreshView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        cookie_name = _get_impersonation_refresh_cookie_name(request)
+        refresh_token_string = request.COOKIES.get(cookie_name)
+        if not refresh_token_string:
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation refresh token is missing.",
+                "impersonation_refresh_missing",
+            )
+
+        try:
+            refresh_token = RefreshToken(refresh_token_string)
+            claims = refresh_token.payload
+            session_id = int(claims.get('impersonation_session_id'))
+            admin_id = int(claims.get('impersonator_id'))
+            target_id = int(claims.get('user_id'))
+        except (TokenError, TypeError, ValueError):
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        if not claims.get('is_impersonation'):
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        expected_session_id = request.data.get('session_id')
+        expected_target_id = request.data.get('target_user_id')
+        if (
+            (expected_session_id is not None and str(expected_session_id) != str(session_id))
+            or (expected_target_id is not None and str(expected_target_id) != str(target_id))
+        ):
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        session = (
+            ImpersonationSession.objects.select_related('admin_user', 'target_user')
+            .filter(
+                id=session_id,
+                admin_user_id=admin_id,
+                target_user_id=target_id,
+            )
+            .first()
+        )
+        if session is None:
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        now = timezone.now()
+        if session.is_active and session.expires_at <= now:
+            end_impersonation_session(session, 'expired', request=request)
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        admin_user = session.admin_user
+        target_user = session.target_user
+        if (
+            not session.is_active
+            or session.ended_at is not None
+            or not admin_user.is_active
+            or not admin_user.is_system_admin()
+            or not target_user.is_active
+            or target_user.role_name not in Roles.impersonatable()
+        ):
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation session is no longer valid.",
+                "impersonation_ended",
+            )
+
+        remaining = session.expires_at - now
+        access_token = build_impersonation_access_token(
+            target_user=target_user,
+            admin_user=admin_user,
+            session=session,
+            lifetime_minutes=getattr(settings, 'IMPERSONATION_SESSION_MAX_MINUTES', 30),
+        )
+        access_token.set_exp(lifetime=remaining)
+        access_token['session_started_at'] = claims.get(
+            'session_started_at',
+            int(session.started_at.timestamp()),
+        )
+
+        payload = build_session_payload(target_user, access_token.payload)
+        payload.update({
+            'access': str(access_token),
+            'expires_at': int(access_token['exp']),
+            'session_id': session.pk,
+            'target': {
+                'id': target_user.pk,
+                'username': target_user.username,
+                'role_name': target_user.role_name,
+            },
+        })
         return Response(payload, status=status.HTTP_200_OK)
 
 
@@ -505,13 +662,16 @@ class ImpersonateExitView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        cookie_name = _get_impersonation_refresh_cookie_name(request)
         token = getattr(request, 'auth', None)
         payload = getattr(token, 'payload', {})
         if not payload.get('is_impersonation'):
-            return Response(
+            response = Response(
                 {'detail': 'Not currently impersonating.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+            response.delete_cookie(cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH)
+            return response
 
         session_id = payload.get('impersonation_session_id')
         admin_id = payload.get('impersonator_id')
@@ -526,11 +686,15 @@ class ImpersonateExitView(APIView):
             .first()
         )
         if session is None:
-            return Response(
+            response = Response(
                 {'detail': 'No active impersonation session for this token.'},
                 status=status.HTTP_404_NOT_FOUND,
             )
+            response.delete_cookie(cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH)
+            return response
 
         end_impersonation_session(session, 'exit', request=request)
 
-        return Response({'detail': 'Impersonation ended.'}, status=status.HTTP_200_OK)
+        response = Response({'detail': 'Impersonation ended.'}, status=status.HTTP_200_OK)
+        response.delete_cookie(cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH)
+        return response
