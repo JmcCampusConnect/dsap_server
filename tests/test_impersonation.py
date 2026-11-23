@@ -6,10 +6,10 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import ImpersonationSession, Role, User
 from apps.accounts.role_constants import Roles, get_capabilities
-from apps.accounts.tokens import build_impersonation_access_token
 from apps.audit.models import AuditLog
 from apps.departments.models import AcademicDepartment, ServiceDepartment
 from apps.services.models import Service
@@ -303,28 +303,32 @@ class ImpersonationBackendTests(TestCase):
         self.assertEqual(res3.status_code, 403)
         self.assertEqual(res3.data.get("code"), "blocked_during_impersonation")
 
-    def test_impersonation_session_ended_when_expired(self):
+    def test_impersonation_session_remains_active_past_previous_limit(self):
         admin_token = self._login_and_get_token(self.admin)
         start_res = self.client.post(
             "/api/auth/impersonate/",
-            {"target_user_id": self.student.id, "reason": "Testing expiry"},
+            {"target_user_id": self.student.id, "reason": "Testing session duration"},
             format="json",
             **self._auth_header(admin_token),
         )
-        impersonation_token = start_res.data["access"]
         session_id = start_res.data["session_id"]
 
-        # Manually expire the session in DB
         ImpersonationSession.objects.filter(id=session_id).update(
-            expires_at=timezone.now() - timedelta(minutes=1)
+            started_at=timezone.now() - timedelta(days=2)
         )
 
-        res = self.client.get(
-            "/api/auth/validate/",
-            **self._auth_header(impersonation_token),
+        refresh_res = self.client.post(
+            "/api/auth/impersonate/refresh/",
+            {"session_id": session_id, "target_user_id": self.student.id},
+            format="json",
         )
-        self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.data.get("code"), "impersonation_ended")
+        self.assertEqual(refresh_res.status_code, 200)
+        validate_res = self.client.get(
+            "/api/auth/validate/",
+            **self._auth_header(refresh_res.data["access"]),
+        )
+        self.assertEqual(validate_res.status_code, 200)
+        self.assertTrue(ImpersonationSession.objects.get(id=session_id).is_active)
 
     def test_impersonation_session_ended_when_admin_deactivated(self):
         admin_token = self._login_and_get_token(self.admin)
@@ -512,7 +516,6 @@ class ImpersonationBackendTests(TestCase):
         impersonation_token = start_res.data["access"]
 
         blocked_student = [
-            ("POST", f"/api/students/{student_user.id}/activate/", None),
             ("POST", f"/api/students/{student_user.id}/reset-password/", {"password": "newpass123"}),
         ]
         for method, path, payload in blocked_student:
@@ -567,33 +570,6 @@ class ImpersonationBackendTests(TestCase):
         self.assertEqual(end_row2.changes["ended_reason"], "exit")
         self.assertEqual(end_row2.changes["session_id"], session2_id)
         self.assertFalse(ImpersonationSession.objects.get(id=session2_id).is_active)
-
-    def test_impersonate_end_expired_audit(self):
-        admin_token = self._login_and_get_token(self.admin)
-
-        expired_session = ImpersonationSession.objects.create(
-            admin_user=self.admin, target_user=self.student, reason="Expired test",
-            expires_at=timezone.now() - timedelta(minutes=5),
-            is_active=True,
-        )
-        expired_token = build_impersonation_access_token(
-            target_user=self.student, admin_user=self.admin,
-            session=expired_session, lifetime_minutes=5,
-        )
-        end_before = AuditLog.objects.filter(action="IMPERSONATE_END").count()
-        res = self.client.get(
-            "/api/auth/validate/",
-            **self._auth_header(str(expired_token)),
-        )
-        end_after = AuditLog.objects.filter(action="IMPERSONATE_END").count()
-        self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.data.get("code"), "impersonation_ended")
-        end_after = AuditLog.objects.filter(action="IMPERSONATE_END").count()
-        self.assertEqual(end_after, end_before + 1)
-        end_row = AuditLog.objects.filter(action="IMPERSONATE_END").order_by("-created_at").first()
-        self.assertEqual(end_row.changes["ended_reason"], "expired")
-        self.assertEqual(end_row.changes["session_id"], expired_session.id)
-        self.assertFalse(ImpersonationSession.objects.get(id=expired_session.id).is_active)
 
     def test_exit_ownership_recheck_returns_401_for_superseded_session(self):
         # F7: exit look-up also filters by admin_user_id and target_user_id.
@@ -845,7 +821,6 @@ class ImpersonationValidateWithCookieTests(TestCase):
         self.assertIsNotNone(val_res.data["impersonation"])
         self.assertTrue(val_res.data["impersonation"]["active"])
         self.assertEqual(val_res.data["impersonation"]["impersonator"]["username"], self.admin.username)
-        self.assertIsNotNone(val_res.data["impersonation"]["expires_at"])
 
     def test_validate_returns_target_not_admin_with_cookie_present_dept_roles(self):
         admin_token = self._login_and_get_token(self.admin)
@@ -887,12 +862,8 @@ class ImpersonationValidateWithCookieTests(TestCase):
         )
         self.assertEqual(start_res.status_code, 200)
         imp_token = start_res.data["access"]
-        session_id = start_res.data["session_id"]
-
-        ImpersonationSession.objects.filter(id=session_id).update(
-            expires_at=timezone.now() - timedelta(minutes=1)
-        )
-
-        res = self.client.get("/api/auth/validate/", **self._auth_header(imp_token))
+        expired_access = AccessToken(imp_token)
+        expired_access.set_exp(lifetime=timedelta(seconds=-1))
+        res = self.client.get("/api/auth/validate/", **self._auth_header(str(expired_access)))
         self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.data.get("code"), "impersonation_ended")
+        self.assertTrue(ImpersonationSession.objects.get(id=start_res.data["session_id"]).is_active)

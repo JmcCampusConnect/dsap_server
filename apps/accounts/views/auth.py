@@ -1,6 +1,5 @@
 import time
 import re
-from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -138,7 +137,6 @@ def build_session_payload(user: User, access_payload: dict) -> dict:
                 'id': access_payload.get('impersonator_id'),
                 'username': access_payload.get('impersonator_name'),
             },
-            'expires_at': access_payload.get('exp'),
         }
 
     data = {
@@ -391,9 +389,9 @@ class LogoutAllView(APIView):
 def end_impersonation_session(session, reason, request=None):
     """Close an impersonation session exactly once and audit the end. Idempotent.
 
-    ``reason`` is one of ``exit``, ``superseded`` or ``expired``. The end reason
-    and duration are stored in the existing AuditLog ``changes`` dict so no new
-    model fields are required.
+    ``reason`` is one of ``exit`` or ``superseded``. The end reason and duration
+    are stored in the existing AuditLog ``changes`` dict so no new model fields
+    are required.
     """
     if not session.is_active:
         return session
@@ -469,31 +467,22 @@ class ImpersonateView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        now = timezone.now()
-        # Close any existing active impersonation session for this admin (D4).
-        # A still-valid session is superseded; an already-expired one is recorded
-        # as expired so every session end is audited exactly once.
+        # Close any existing active impersonation session for this admin.
         for old in ImpersonationSession.objects.filter(
             admin_user=request.user, is_active=True
         ):
-            end_reason = 'expired' if old.expires_at <= now else 'superseded'
-            end_impersonation_session(old, end_reason, request=request)
-
-        lifetime_minutes = getattr(settings, 'IMPERSONATION_SESSION_MAX_MINUTES', 30)
-        expires_at = now + timedelta(minutes=lifetime_minutes)
+            end_impersonation_session(old, 'superseded', request=request)
 
         session = ImpersonationSession.objects.create(
             admin_user=request.user,
             target_user=target_user,
             reason=reason,
-            expires_at=expires_at,
         )
 
         token = build_impersonation_access_token(
             target_user=target_user,
             admin_user=request.user,
             session=session,
-            lifetime_minutes=lifetime_minutes,
         )
 
         AuditLog.log(
@@ -514,7 +503,6 @@ class ImpersonateView(APIView):
         payload = build_session_payload(target_user, token.payload)
         payload.update({
             'access': str(token),
-            'expires_at': int(token['exp']),
             'session_id': session.id,
             'target': {
                 'id': target_user.id,
@@ -531,7 +519,7 @@ class ImpersonateView(APIView):
         _set_refresh_cookie(
             response,
             str(refresh_token),
-            max_age=max(1, int((session.expires_at - timezone.now()).total_seconds())),
+            max_age=None,
             cookie_name=_get_impersonation_refresh_cookie_name(request),
             cookie_path=IMPERSONATION_REFRESH_COOKIE_PATH,
         )
@@ -599,15 +587,6 @@ class ImpersonationRefreshView(APIView):
                 "impersonation_ended",
             )
 
-        now = timezone.now()
-        if session.is_active and session.expires_at <= now:
-            end_impersonation_session(session, 'expired', request=request)
-            return _impersonation_refresh_error(
-                cookie_name,
-                "Impersonation session is no longer valid.",
-                "impersonation_ended",
-            )
-
         admin_user = session.admin_user
         target_user = session.target_user
         if (
@@ -624,23 +603,28 @@ class ImpersonationRefreshView(APIView):
                 "impersonation_ended",
             )
 
-        remaining = session.expires_at - now
         access_token = build_impersonation_access_token(
             target_user=target_user,
             admin_user=admin_user,
             session=session,
-            lifetime_minutes=getattr(settings, 'IMPERSONATION_SESSION_MAX_MINUTES', 30),
         )
-        access_token.set_exp(lifetime=remaining)
-        access_token['session_started_at'] = claims.get(
-            'session_started_at',
-            int(session.started_at.timestamp()),
+        new_refresh_token = build_impersonation_refresh_token(
+            target_user=target_user,
+            admin_user=admin_user,
+            session=session,
         )
+        try:
+            refresh_token.blacklist()
+        except TokenError:
+            return _impersonation_refresh_error(
+                cookie_name,
+                "Impersonation refresh token reuse detected.",
+                "impersonation_ended",
+            )
 
         payload = build_session_payload(target_user, access_token.payload)
         payload.update({
             'access': str(access_token),
-            'expires_at': int(access_token['exp']),
             'session_id': session.pk,
             'target': {
                 'id': target_user.pk,
@@ -648,7 +632,15 @@ class ImpersonationRefreshView(APIView):
                 'role_name': target_user.role_name,
             },
         })
-        return Response(payload, status=status.HTTP_200_OK)
+        response = Response(payload, status=status.HTTP_200_OK)
+        _set_refresh_cookie(
+            response,
+            str(new_refresh_token),
+            max_age=None,
+            cookie_name=cookie_name,
+            cookie_path=IMPERSONATION_REFRESH_COOKIE_PATH,
+        )
+        return response
 
 
 class ImpersonateExitView(APIView):

@@ -31,7 +31,14 @@ class UserViewSet(viewsets.ModelViewSet):
         if self.action in ("list", "retrieve", "export_excel", "download_template"):
             return [IsAuthenticated(), IsOwnServiceDepartment()]
 
-        return [IsAuthenticated(), IsNotImpersonating(), IsUserManager(), IsOwnServiceDepartment()]
+        permissions = [IsAuthenticated()]
+        if self.action == "reset_password" or (
+            self.action in ("update", "partial_update")
+            and {"username", "email", "password"}.intersection(self.request.data.keys())
+        ):
+            permissions.append(IsNotImpersonating())
+        permissions.extend([IsUserManager(), IsOwnServiceDepartment()])
+        return permissions
 
     # ------------------------------------------------------------------
     # Queryset

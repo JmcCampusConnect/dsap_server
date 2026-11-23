@@ -171,7 +171,7 @@ class CanManageServiceDepartment(permissions.BasePermission):
 
 class IsNotImpersonating(permissions.BasePermission):
     """
-    Blocks requests that are made via an impersonation access token.
+    Blocks credential and session-management actions via an impersonation token.
 
     Returns HTTP 403 with code='blocked_during_impersonation' so the frontend
     can display a meaningful message rather than a generic permission error.

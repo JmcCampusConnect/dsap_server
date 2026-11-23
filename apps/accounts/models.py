@@ -96,8 +96,8 @@ class ImpersonationSession(models.Model):
     Tracks active and historical impersonation sessions started by SYSTEM_ADMIN users.
 
     One row is created when impersonation starts (is_active=True) and closed
-    (is_active=False, ended_at=now) when the admin exits, the token expires, or
-    the session is superseded by a new one.
+    (is_active=False, ended_at=now) when the admin exits or the session is
+    superseded by a new one.
     """
 
     admin_user = models.ForeignKey(
@@ -114,7 +114,6 @@ class ImpersonationSession(models.Model):
     )
     reason = models.TextField()
     started_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField()
     ended_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
 

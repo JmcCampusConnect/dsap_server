@@ -37,16 +37,17 @@ class StudentViewSet(viewsets.ModelViewSet):
     pagination_class = StandardPagination
     permission_classes = [IsStudentManagementAdmin]
 
-    # Mutating actions are blocked during impersonation; read-only stays allowed.
-    MUTATING_ACTIONS = {
-        'create', 'update', 'partial_update', 'destroy',
-        'activate', 'reset_password', 'import_excel', 'bulk_import_excel',
-    }
-
     def get_permissions(self):
-        if self.action in self.MUTATING_ACTIONS:
-            return [IsAuthenticated(), IsNotImpersonating(), IsStudentManagementAdmin()]
-        return [IsAuthenticated(), IsStudentManagementAdmin()]
+        permissions = [IsAuthenticated()]
+        if self.action == 'reset_password' or (
+            self.action in ('update', 'partial_update')
+            and {'email', 'mobile_number', 'register_number', 'dob'}.intersection(
+                self.request.data.keys()
+            )
+        ):
+            permissions.append(IsNotImpersonating())
+        permissions.append(IsStudentManagementAdmin())
+        return permissions
 
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = [
