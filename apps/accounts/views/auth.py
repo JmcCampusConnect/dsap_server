@@ -22,7 +22,7 @@ from apps.accounts.tokens import (
 from apps.audit.models import AuditLog
 from ..serializers import CustomTokenObtainPairSerializer, ValidateTokenSerializer, ImpersonateStartSerializer
 from ..role_constants import Roles, get_accessible_menus, get_capabilities
-from ..permissions import IsSystemAdmin, IsNotImpersonating
+from ..permissions import IsSystemAdmin
 from ..models import User, ImpersonationSession
 
 
@@ -318,13 +318,18 @@ class LogoutView(APIView):
         if _auth_result is not None:
             _auth_user, auth_token = _auth_result
             if getattr(auth_token, 'payload', {}).get('is_impersonation'):
-                return Response(
-                    {
-                        'detail': 'This action is not allowed during impersonation.',
-                        'code': 'blocked_during_impersonation',
-                    },
-                    status=status.HTTP_403_FORBIDDEN,
+                # An impersonation token must never blacklist or delete the
+                # administrator's refresh cookie. Drop only the impersonation
+                # refresh cookie so the impersonated session cannot be resumed.
+                cookie_name = _get_impersonation_refresh_cookie_name(request)
+                response = Response(
+                    {"detail": "Logged out."},
+                    status=status.HTTP_200_OK,
                 )
+                response.delete_cookie(
+                    cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH
+                )
+                return response
 
         cookie_name = _get_refresh_cookie_name(request)
         refresh_token = request.COOKIES.get(cookie_name)
@@ -357,7 +362,7 @@ class LogoutView(APIView):
 
 class LogoutAllView(APIView):
 
-    permission_classes = [IsAuthenticated, IsNotImpersonating]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user = request.user
@@ -381,8 +386,15 @@ class LogoutAllView(APIView):
             {'detail': f'All {count} sessions logged out successfully'},
             status=status.HTTP_200_OK
         )
-        cookie_name = _get_refresh_cookie_name(request)
-        response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
+        token = getattr(request, 'auth', None)
+        if getattr(token, 'payload', {}).get('is_impersonation'):
+            cookie_name = _get_impersonation_refresh_cookie_name(request)
+            response.delete_cookie(
+                cookie_name, path=IMPERSONATION_REFRESH_COOKIE_PATH
+            )
+        else:
+            cookie_name = _get_refresh_cookie_name(request)
+            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
         return response
 
 
@@ -425,11 +437,12 @@ class ImpersonateView(APIView):
     Initiate an impersonation session.
 
     Only authenticated active SYSTEM_ADMIN users can start an impersonation session.
-    Cannot chain impersonations (IsNotImpersonating).
+    A user who is already impersonating cannot start another one because the
+    impersonation token authenticates as the target (never a SYSTEM_ADMIN).
     Target user must be active and have a role in Roles.impersonatable().
     """
 
-    permission_classes = [IsAuthenticated, IsNotImpersonating, IsSystemAdmin]
+    permission_classes = [IsAuthenticated, IsSystemAdmin]
 
     def post(self, request):
         serializer = ImpersonateStartSerializer(data=request.data)

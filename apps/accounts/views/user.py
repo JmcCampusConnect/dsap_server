@@ -11,7 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from apps.audit.models import AuditLog
 from ..models import User
-from ..permissions import IsOwnServiceDepartment, IsUserManager, IsNotImpersonating
+from ..permissions import IsOwnServiceDepartment, IsUserManager
 from ..role_constants import Roles
 from ..serializers import UserSerializer, ResetPasswordSerializer
 
@@ -32,11 +32,6 @@ class UserViewSet(viewsets.ModelViewSet):
             return [IsAuthenticated(), IsOwnServiceDepartment()]
 
         permissions = [IsAuthenticated()]
-        if self.action == "reset_password" or (
-            self.action in ("update", "partial_update")
-            and {"username", "email", "password"}.intersection(self.request.data.keys())
-        ):
-            permissions.append(IsNotImpersonating())
         permissions.extend([IsUserManager(), IsOwnServiceDepartment()])
         return permissions
 

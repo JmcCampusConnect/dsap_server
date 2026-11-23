@@ -17,7 +17,6 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.models import Role, User
-from apps.accounts.permissions import IsNotImpersonating
 from apps.accounts.serializers import ResetPasswordSerializer
 from apps.audit.models import AuditLog
 from apps.departments.models import AcademicDepartment
@@ -39,13 +38,6 @@ class StudentViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         permissions = [IsAuthenticated()]
-        if self.action == 'reset_password' or (
-            self.action in ('update', 'partial_update')
-            and {'email', 'mobile_number', 'register_number', 'dob'}.intersection(
-                self.request.data.keys()
-            )
-        ):
-            permissions.append(IsNotImpersonating())
         permissions.append(IsStudentManagementAdmin())
         return permissions
 

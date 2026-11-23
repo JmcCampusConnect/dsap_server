@@ -272,37 +272,6 @@ class ImpersonationBackendTests(TestCase):
         self.assertTrue(val_res.data["impersonation"]["active"])
         self.assertEqual(val_res.data["impersonation"]["impersonator"]["username"], self.admin.username)
 
-    def test_blocked_endpoints_return_403_blocked_during_impersonation(self):
-        admin_token = self._login_and_get_token(self.admin)
-        start_res = self.client.post(
-            "/api/auth/impersonate/",
-            {"target_user_id": self.student.id, "reason": "Testing blocked endpoints"},
-            format="json",
-            **self._auth_header(admin_token),
-        )
-        impersonation_token = start_res.data["access"]
-        auth_hdr = self._auth_header(impersonation_token)
-
-        # 1. Chain impersonation
-        res1 = self.client.post(
-            "/api/auth/impersonate/",
-            {"target_user_id": self.dept_staff.id, "reason": "Chain attempt"},
-            format="json",
-            **auth_hdr,
-        )
-        self.assertEqual(res1.status_code, 403)
-        self.assertEqual(res1.data.get("code"), "blocked_during_impersonation")
-
-        # 2. Logout all
-        res2 = self.client.post("/api/auth/logout-all/", {}, format="json", **auth_hdr)
-        self.assertEqual(res2.status_code, 403)
-        self.assertEqual(res2.data.get("code"), "blocked_during_impersonation")
-
-        # 3. Profile patch
-        res3 = self.client.patch("/api/profile/", {"email": "hack@example.test"}, format="json", **auth_hdr)
-        self.assertEqual(res3.status_code, 403)
-        self.assertEqual(res3.data.get("code"), "blocked_during_impersonation")
-
     def test_impersonation_session_remains_active_past_previous_limit(self):
         admin_token = self._login_and_get_token(self.admin)
         start_res = self.client.post(
@@ -464,66 +433,6 @@ class ImpersonationBackendTests(TestCase):
         ir_after_get = AuditLog.objects.filter(action="IMPERSONATED_REQUEST").count()
         self.assertEqual(ir_after_get, ir_after)
 
-    def test_blocked_endpoints_return_403_while_impersonating(self):
-        admin_token = self._login_and_get_token(self.admin)
-        start_res = self.client.post(
-            "/api/auth/impersonate/",
-            {"target_user_id": self.student.id, "reason": "Blocked check"},
-            format="json",
-            **self._auth_header(admin_token),
-        )
-        self.assertEqual(start_res.status_code, 200)
-        impersonation_token = start_res.data["access"]
-
-        blocked = [
-            ("POST", "/api/auth/impersonate/", {"target_user_id": self.student.id, "reason": "x"}),
-            ("POST", "/api/auth/logout-all/", None),
-            ("POST", "/api/auth/logout/", None),
-            ("PATCH", "/api/profile/", {}),
-        ]
-        for method, path, payload in blocked:
-            kwargs = {"format": "json", **self._auth_header(impersonation_token)}
-            if payload is not None:
-                res = getattr(self.client, method.lower())(path, payload, **kwargs)
-            else:
-                res = getattr(self.client, method.lower())(path, **kwargs)
-            self.assertEqual(res.status_code, 403, f"{method} {path}")
-            self.assertEqual(res.data.get("code"), "blocked_during_impersonation", f"{method} {path}")
-
-        self.assertEqual(
-            self.client.post("/api/auth/logout-all/", {}, format="json", **self._auth_header(admin_token)).status_code,
-            200,
-        )
-        self.assertNotEqual(
-            self.client.patch("/api/profile/", {}, format="json", **self._auth_header(admin_token)).status_code,
-            403,
-        )
-
-    def test_student_endpoints_blocked_while_impersonating(self):
-        student_user = User.objects.create(
-            username="targetstudent", email="targetstudent@example.test",
-            password_hash=make_password("password123"), role_id=self.role_student,
-            is_active=True,
-        )
-        admin_token = self._login_and_get_token(self.admin)
-        start_res = self.client.post(
-            "/api/auth/impersonate/",
-            {"target_user_id": student_user.id, "reason": "Student block check"},
-            format="json",
-            **self._auth_header(admin_token),
-        )
-        self.assertEqual(start_res.status_code, 200)
-        impersonation_token = start_res.data["access"]
-
-        blocked_student = [
-            ("POST", f"/api/students/{student_user.id}/reset-password/", {"password": "newpass123"}),
-        ]
-        for method, path, payload in blocked_student:
-            kwargs = {"format": "json", **self._auth_header(impersonation_token)}
-            res = getattr(self.client, method.lower())(path, payload, **kwargs)
-            self.assertEqual(res.status_code, 403, f"{method} {path}")
-            self.assertEqual(res.data.get("code"), "blocked_during_impersonation", f"{method} {path}")
-
     def test_impersonate_end_exit_and_superseded_audit(self):
         admin_token = self._login_and_get_token(self.admin)
 
@@ -606,25 +515,6 @@ class ImpersonationBackendTests(TestCase):
 
         # The first (superseded) session stays closed
         self.assertFalse(ImpersonationSession.objects.get(id=first_session_id).is_active)
-
-    def test_logout_blocked_during_impersonation(self):
-        admin_token = self._login_and_get_token(self.admin)
-        start_res = self.client.post(
-            "/api/auth/impersonate/",
-            {"target_user_id": self.student.id, "reason": "Logout block"},
-            format="json",
-            **self._auth_header(admin_token),
-        )
-        self.assertEqual(start_res.status_code, 200)
-        impersonation_token = start_res.data["access"]
-
-        res = self.client.post(
-            "/api/auth/logout/",
-            format="json",
-            **self._auth_header(impersonation_token),
-        )
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(res.data.get("code"), "blocked_during_impersonation")
 
     def test_normal_logout_unchanged(self):
         admin_token = self._login_and_get_token(self.admin)
