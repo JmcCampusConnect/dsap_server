@@ -155,6 +155,8 @@ REST_FRAMEWORK = {
         'anon': '20/min',
         'user': '60/min',
         'login': '5/min',
+        # Scoped throttle for notification preview / send-test actions.
+        'notification_test': os.environ.get('NOTIFICATION_TEST_THROTTLE_RATE', '5/min'),
     },
 }
 

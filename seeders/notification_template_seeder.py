@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from apps.notifications.models import NotificationTemplate
+from apps.workflow.constants import MANDATORY_EVENT_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +166,16 @@ def run() -> dict[str, Any]:
             if not template.subject and item.get("subject"):
                 template.subject = item["subject"]
                 updated = True
+            # Mandatory events (see MANDATORY_EVENT_CODES) must always remain active
+            # (Phase A policy). This is a deliberate exception to the "never reset
+            # activation" rule and applies only to mandatory events; non-mandatory
+            # templates (e.g. REQ_UNDER_VERIFICATION, REQ_STATUS_UPDATED) keep their
+            # setting and may be deactivated by an administrator.
+            if template.event_code in MANDATORY_EVENT_CODES and not template.is_active:
+                template.is_active = True
+                updated = True
             if updated:
-                template.save(update_fields=["name", "description", "subject"])
+                template.save(update_fields=["name", "description", "subject", "is_active"])
                 print(f"  Updated missing metadata for: {template.event_code} ({template.channel})")
             else:
                 print(f"  Preserved existing template: {template.event_code} ({template.channel})")

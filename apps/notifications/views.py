@@ -31,7 +31,8 @@ from .services import (
     preview_template,
     retry_notification,
 )
-from apps.workflow.constants import NotificationEventCodes
+from .throttling import NotificationTestThrottle
+from apps.workflow.constants import MANDATORY_EVENT_CODES, NotificationEventCodes
 
 
 class NotificationTemplateViewSet(viewsets.ModelViewSet):
@@ -157,7 +158,7 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
-    @action(detail=True, methods=["post"], url_path="preview")
+    @action(detail=True, methods=["post"], url_path="preview", throttle_classes=[NotificationTestThrottle])
     def preview(self, request, pk=None):
         """Preview rendered subject, HTML, and text using sample data or optional custom context."""
         template = self.get_object()
@@ -177,10 +178,14 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
         except DjangoValidationError as exc:
             raise ValidationError(detail=str(exc))
 
-    @action(detail=True, methods=["post"], url_path="send-test")
+    @action(detail=True, methods=["post"], url_path="send-test", throttle_classes=[NotificationTestThrottle])
     def send_test(self, request, pk=None):
         """Send a test email for this template to an authorized recipient."""
         template = self.get_object()
+        if not template.is_active:
+            raise ValidationError(
+                {"detail": "This template is inactive. Activate it before sending a test email."}
+            )
         serializer = NotificationTemplateTestSendSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -207,7 +212,7 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
         if not notif:
             return Response(
                 {"detail": "Failed to create test notification record."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         AuditLog.log(
@@ -239,6 +244,15 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
     def toggle_active(self, request, pk=None):
         """Toggle active / inactive state of a notification template."""
         template = self.get_object()
+        if template.is_active and template.event_code in MANDATORY_EVENT_CODES:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"'{template.event_code}' is a mandatory event; its template "
+                        "cannot be deactivated."
+                    )
+                }
+            )
         old_val = template.is_active
         template.is_active = not old_val
         template.save(update_fields=["is_active", "updated_at"])

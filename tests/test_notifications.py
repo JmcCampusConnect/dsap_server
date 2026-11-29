@@ -18,6 +18,7 @@ Tests:
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.test import TestCase, override_settings
@@ -44,6 +45,7 @@ from apps.notifications.services import (
     validate_placeholders,
     validate_subject,
 )
+from apps.notifications.throttling import NotificationTestThrottle
 from apps.requests.models import Request
 from apps.services.models import Service
 from apps.students.models import Student
@@ -56,6 +58,7 @@ class NotificationTemplateSystemTests(TestCase):
 
     def setUp(self):
         mail.outbox = []
+        cache.clear()
 
         # Roles
         self.admin_role, _ = Role.objects.get_or_create(name=Roles.SYSTEM_ADMIN)
@@ -334,11 +337,20 @@ class NotificationTemplateSystemTests(TestCase):
         self.assertTrue(NotificationTemplate.objects.filter(pk=self.template_submitted.id).exists())
 
     def test_admin_toggle_active_status(self):
-        self.assertTrue(self.template_submitted.is_active)
-        resp = self.client_admin.post(f"/api/notifications/templates/{self.template_submitted.id}/toggle-active/")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Mandatory templates cannot be deactivated via the API, but an already
+        # inactive template (e.g. legacy data) can be reactivated through toggle.
+        NotificationTemplate.objects.filter(pk=self.template_submitted.pk).update(
+            is_active=False
+        )
         self.template_submitted.refresh_from_db()
         self.assertFalse(self.template_submitted.is_active)
+
+        resp = self.client_admin.post(
+            f"/api/notifications/templates/{self.template_submitted.id}/toggle-active/"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.template_submitted.refresh_from_db()
+        self.assertTrue(self.template_submitted.is_active)
 
     def test_placeholders_endpoint_returns_registry(self):
         resp = self.client_admin.get("/api/notifications/templates/placeholders/")
@@ -451,11 +463,18 @@ class NotificationTemplateSystemTests(TestCase):
         self.assertEqual(notif1.id, notif2.id)
 
     def test_dispatch_handles_inactive_template(self):
-        self.template_submitted.is_active = False
-        self.template_submitted.save()
+        # Non-mandatory events with an inactive template are skipped (return None).
+        NotificationTemplate.objects.create(
+            event_code="CUSTOM_NON_MANDATORY",
+            channel=NotificationChannels.EMAIL,
+            name="Custom",
+            subject="Hi {request_number}",
+            template_body="<p>x</p>",
+            is_active=False,
+        )
 
         notif = dispatch_notification(
-            event_code=NotificationEventCodes.REQ_SUBMITTED,
+            event_code="CUSTOM_NON_MANDATORY",
             request_obj=self.request_obj,
             event_identifier="INACTIVE_EVT_1",
         )
@@ -690,3 +709,214 @@ class NotificationTemplateSystemTests(TestCase):
             ).first()
             self.assertIsNotNone(failed_record)
             self.assertIn("Simulated Connection Refused", failed_record.delivery_error)
+
+    # =========================================================================
+    # 8. Phase A — Mandatory events, throttling, [TEST] tag, L4 4xx
+    # =========================================================================
+
+    def test_toggle_cannot_deactivate_mandatory_event(self):
+        self.assertTrue(self.template_submitted.is_active)
+        resp = self.client_admin.post(
+            f"/api/notifications/templates/{self.template_submitted.id}/toggle-active/"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.template_submitted.refresh_from_db()
+        self.assertTrue(self.template_submitted.is_active)
+
+    def test_patch_cannot_deactivate_mandatory_event(self):
+        resp = self.client_admin.patch(
+            f"/api/notifications/templates/{self.template_submitted.id}/",
+            data={"is_active": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.template_submitted.refresh_from_db()
+        self.assertTrue(self.template_submitted.is_active)
+
+    def test_create_mandatory_event_template_cannot_start_inactive(self):
+        resp = self.client_admin.post(
+            "/api/notifications/templates/",
+            data={
+                "name": "Inactive Mandatory",
+                "description": "",
+                "event_code": NotificationEventCodes.REQ_COMPLETED,
+                "channel": "EMAIL",
+                "subject": "Done {request_number}",
+                "template_body": "<p>Done</p>",
+                "is_active": False,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(
+            NotificationTemplate.objects.filter(
+                event_code=NotificationEventCodes.REQ_COMPLETED
+            ).exists()
+        )
+
+    def test_dispatch_inactive_mandatory_template_records_failed(self):
+        self.template_submitted.is_active = False
+        self.template_submitted.save(update_fields=["is_active"])
+
+        notif = dispatch_notification(
+            event_code=NotificationEventCodes.REQ_SUBMITTED,
+            request_obj=self.request_obj,
+            event_identifier="MAND_INACTIVE_1",
+        )
+        self.assertIsNotNone(notif)
+        self.assertEqual(notif.status, NotificationStatuses.FAILED)
+        self.assertIn("inactive", notif.delivery_error.lower())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_dispatch_missing_mandatory_template_records_failed(self):
+        self.template_submitted.delete()
+
+        notif = dispatch_notification(
+            event_code=NotificationEventCodes.REQ_SUBMITTED,
+            request_obj=self.request_obj,
+            event_identifier="MAND_MISSING_1",
+        )
+        self.assertIsNotNone(notif)
+        self.assertEqual(notif.status, NotificationStatuses.FAILED)
+        self.assertIn("no notification template", notif.delivery_error.lower())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_test_email_subject_has_test_prefix(self):
+        resp = self.client_admin.post(
+            f"/api/notifications/templates/{self.template_submitted.id}/send-test/",
+            data={"recipient_email": "admin@college.edu"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].subject.startswith("[TEST] "))
+
+    def test_send_test_on_inactive_template_returns_400(self):
+        self.template_submitted.is_active = False
+        self.template_submitted.save(update_fields=["is_active"])
+
+        resp = self.client_admin.post(
+            f"/api/notifications/templates/{self.template_submitted.id}/send-test/",
+            data={"recipient_email": "admin@college.edu"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch.object(NotificationTestThrottle, "get_rate", return_value="1/min")
+    def test_send_test_throttled_returns_429(self, _mock_rate):
+        url = f"/api/notifications/templates/{self.template_submitted.id}/send-test/"
+        first = self.client_admin.post(
+            url, data={"recipient_email": "admin@college.edu"}, format="json"
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+
+        second = self.client_admin.post(
+            url, data={"recipient_email": "admin@college.edu"}, format="json"
+        )
+        self.assertEqual(second.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        # Only the first request actually dispatched an email.
+        self.assertEqual(len(mail.outbox), 1)
+
+    # =========================================================================
+    # 9. Phase A.1 — Narrowed mandatory set, is_mandatory field, retry re-render
+    # =========================================================================
+
+    def test_is_mandatory_field_true_for_mandatory_and_false_for_optional(self):
+        # REQ_SUBMITTED is mandatory.
+        resp = self.client_admin.get(
+            f"/api/notifications/templates/{self.template_submitted.id}/"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["is_mandatory"])
+
+        # REQ_UNDER_VERIFICATION is NOT in the mandatory set anymore.
+        resp2 = self.client_admin.get(
+            f"/api/notifications/templates/{self.template_verified.id}/"
+        )
+        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp2.data["is_mandatory"])
+
+    def test_is_mandatory_is_read_only(self):
+        # Attempting to write is_mandatory must not change the derived value or error.
+        resp = self.client_admin.patch(
+            f"/api/notifications/templates/{self.template_verified.id}/",
+            data={"is_mandatory": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.template_verified.refresh_from_db()
+        # Field is derived from event_code; REQ_UNDER_VERIFICATION stays non-mandatory.
+        self.assertFalse(resp.data["is_mandatory"])
+
+    def test_non_mandatory_event_can_be_deactivated_via_toggle(self):
+        # REQ_UNDER_VERIFICATION is optional and must be deactivatable.
+        self.assertTrue(self.template_verified.is_active)
+        resp = self.client_admin.post(
+            f"/api/notifications/templates/{self.template_verified.id}/toggle-active/"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.template_verified.refresh_from_db()
+        self.assertFalse(self.template_verified.is_active)
+
+    def test_non_mandatory_event_can_be_deactivated_via_patch(self):
+        resp = self.client_admin.patch(
+            f"/api/notifications/templates/{self.template_verified.id}/",
+            data={"is_active": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.template_verified.refresh_from_db()
+        self.assertFalse(self.template_verified.is_active)
+
+    def test_retry_rerenders_after_mandatory_template_reactivated(self):
+        # Dispatch while the mandatory template is inactive -> FAILED, blank snapshot.
+        self.template_submitted.is_active = False
+        self.template_submitted.save(update_fields=["is_active"])
+
+        failed = dispatch_notification(
+            event_code=NotificationEventCodes.REQ_SUBMITTED,
+            request_obj=self.request_obj,
+            event_identifier="RERENDER_1",
+        )
+        self.assertIsNotNone(failed)
+        self.assertEqual(failed.status, NotificationStatuses.FAILED)
+        self.assertEqual(failed.subject, "")
+        self.assertEqual(failed.message, "")
+        self.assertEqual(len(mail.outbox), 0)
+
+        # Reactivate the template, then retry: it must re-render and send.
+        self.template_submitted.is_active = True
+        self.template_submitted.save(update_fields=["is_active"])
+
+        updated = retry_notification(failed.id, admin_user=self.admin_user)
+        self.assertEqual(updated.status, NotificationStatuses.SENT)
+        self.assertEqual(updated.retry_count, 1)
+        self.assertIn("REQ-2026-TEST01", updated.subject)
+        self.assertIn("Ahmad Test Student", updated.message)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["student@college.edu"])
+
+    def test_retry_while_mandatory_template_still_inactive_fails_cleanly(self):
+        # Dispatch while the mandatory template is inactive -> FAILED, blank snapshot.
+        self.template_submitted.is_active = False
+        self.template_submitted.save(update_fields=["is_active"])
+
+        failed = dispatch_notification(
+            event_code=NotificationEventCodes.REQ_SUBMITTED,
+            request_obj=self.request_obj,
+            event_identifier="RERENDER_2",
+        )
+        self.assertIsNotNone(failed)
+        self.assertEqual(failed.status, NotificationStatuses.FAILED)
+
+        # Retry while still inactive: must fail cleanly, send nothing, keep FAILED.
+        with self.assertRaises(ValidationError) as ctx:
+            retry_notification(failed.id, admin_user=self.admin_user)
+        self.assertIn("no active notification template", str(ctx.exception).lower())
+
+        failed.refresh_from_db()
+        self.assertEqual(failed.status, NotificationStatuses.FAILED)
+        self.assertEqual(failed.retry_count, 1)
+        self.assertIn("no active notification template", failed.delivery_error.lower())
+        self.assertEqual(len(mail.outbox), 0)

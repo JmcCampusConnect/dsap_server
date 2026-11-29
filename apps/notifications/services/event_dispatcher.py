@@ -5,6 +5,7 @@ transaction-safe email dispatch, failure recording, and manual retries.
 """
 
 import logging
+import re
 from typing import Any
 
 from django.conf import settings
@@ -19,13 +20,14 @@ from apps.notifications.models import (
     NotificationStatuses,
     NotificationTemplate,
 )
+from apps.workflow.constants import MANDATORY_EVENT_CODES
 from .email_dispatcher import send_email
 from .recipient_resolver import (
     ResolvedRecipient,
     resolve_request_recipient,
     resolve_test_recipient,
 )
-from .template_renderer import render_template
+from .template_renderer import html_to_plain_text, render_template
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,8 @@ def dispatch_notification(
     Core notification dispatch routine.
     Idempotent by event_identifier + channel.
     """
+    event_id = event_identifier if not is_test else None
+
     if not is_test and event_identifier:
         existing = Notification.objects.filter(
             event_identifier=event_identifier,
@@ -98,27 +102,58 @@ def dispatch_notification(
         event_code=event_code,
         channel=NotificationChannels.EMAIL,
     ).first()
-    if not template:
-        logger.warning(
-            "No EMAIL template found for event_code=%s; skipping request %s.",
-            event_code,
-            getattr(request_obj, "id", None),
-        )
-        return None
-    if not template.is_active:
-        logger.info(
-            "Template for event_code=%s is inactive; skipping request %s.",
-            event_code,
-            getattr(request_obj, "id", None),
-        )
-        return None
+    is_mandatory = event_code in MANDATORY_EVENT_CODES
 
     recipient = (
         resolve_test_recipient(test_recipient_email or "", admin_user)
         if is_test
         else resolve_request_recipient(request_obj)
     )
-    event_id = event_identifier if not is_test else None
+
+    # A mandatory event must never be silently skipped. If its template is missing
+    # or inactive, record a FAILED notification so the gap is visible and retryable.
+    # The subject/message are intentionally left blank: the template was never
+    # rendered, so there is no valid snapshot to store. A retry re-renders from the
+    # current active template (see retry_notification).
+    if not template or not template.is_active:
+        label = "mandatory event" if is_mandatory else "event"
+        if not template:
+            reason = f"No notification template is configured for {label} '{event_code}'."
+        else:
+            reason = f"The notification template for {label} '{event_code}' is inactive."
+        if is_mandatory and not is_test:
+            logger.error(
+                "%s Recording a FAILED notification for request %s.",
+                reason,
+                getattr(request_obj, "id", None),
+            )
+            return _create_idempotent_notification(
+                {
+                    "request_id": request_obj,
+                    "user_id": recipient.user,
+                    "channel": NotificationChannels.EMAIL,
+                    "template_id": template,
+                    "recipient_email": recipient.email,
+                    "event_identifier": event_id,
+                    "event_code": event_code,
+                    "request_number_snapshot": getattr(request_obj, "request_number", ""),
+                    "is_test": is_test,
+                    "last_attempt_at": timezone.now(),
+                    "subject": "",
+                    "message": "",
+                    "status": NotificationStatuses.FAILED,
+                    "delivery_error": reason,
+                },
+                event_identifier=event_id,
+            )[0]
+        logger.warning(
+            "Skipping notification for event_code=%s request=%s: %s",
+            event_code,
+            getattr(request_obj, "id", None),
+            reason,
+        )
+        return None
+
     base_record = {
         "request_id": request_obj,
         "user_id": recipient.user,
@@ -157,6 +192,12 @@ def dispatch_notification(
             context=context,
             sanitize=True,
         )
+        if is_test:
+            # Mark test emails clearly in the subject; re-strip newlines so the
+            # CRLF/header-injection guard still holds after prefixing.
+            rendered_subject = re.sub(
+                r"[\r\n]+", " ", f"[TEST] {rendered_subject}"
+            ).strip()
     except ValidationError as exc:
         logger.error("Invalid notification template for event %s: %s", event_code, exc)
         return _create_idempotent_notification(
@@ -295,7 +336,17 @@ def retry_notification(notification_id: int, admin_user=None) -> Notification:
     """
     Retry sending an eligible failed notification record.
     Reuses original event identity, respects MAX_RETRIES, and records audit trail.
+
+    Snapshot semantics:
+    - A normal retry re-sends the stored snapshot (``notification.subject`` /
+      ``notification.message``) captured at the first attempt; later template edits
+      are intentionally not applied.
+    - A FAILED record created because a mandatory template was missing/inactive has
+      a blank subject/message (it was never rendered). Such a record is re-rendered
+      from the *current active* template on retry. If no active template exists, the
+      retry fails cleanly with a clear error and no email is sent.
     """
+    rerender_error: str | None = None
     with transaction.atomic():
         notification = (
             Notification.objects.select_for_update()
@@ -318,16 +369,101 @@ def retry_notification(notification_id: int, admin_user=None) -> Notification:
         if not notification.recipient_email:
             raise ValidationError("Cannot retry: No recipient email address recorded.")
 
+        subject = notification.subject or ""
+        message = notification.message or ""
+        needs_rerender = not subject.strip() or not message.strip()
+
+        rendered_subject = subject
+        rendered_html = message
+        rendered_text = None
+
+        if needs_rerender:
+            template = (
+                NotificationTemplate.objects.filter(
+                    event_code=notification.event_code,
+                    channel=NotificationChannels.EMAIL,
+                    is_active=True,
+                )
+                .order_by("id")
+                .first()
+            )
+            if not template:
+                rerender_error = (
+                    "Cannot retry: no active notification template is configured for "
+                    f"event '{notification.event_code or 'unknown'}'. Create or activate "
+                    "the template before retrying."
+                )
+            else:
+                try:
+                    recipient = resolve_request_recipient(notification.request_id)
+                    context = build_event_context(notification.request_id, recipient)
+                    rendered_subject, rendered_html, rendered_text = render_template(
+                        subject_template=template.subject,
+                        body_template=template.template_body,
+                        context=context,
+                        sanitize=True,
+                    )
+                    notification.template_id = template
+                except ValidationError as exc:
+                    rerender_error = (
+                        "Cannot retry: the active template failed validation: "
+                        f"{exc}"
+                    )
+
         notification.retry_count += 1
-        notification.status = NotificationStatuses.SENDING
         notification.last_attempt_at = timezone.now()
-        notification.save(
-            update_fields=["retry_count", "status", "last_attempt_at", "updated_at"]
+        if rerender_error:
+            notification.status = NotificationStatuses.FAILED
+            notification.delivery_error = rerender_error
+            notification.save(
+                update_fields=[
+                    "retry_count",
+                    "status",
+                    "last_attempt_at",
+                    "delivery_error",
+                    "updated_at",
+                ]
+            )
+        else:
+            notification.status = NotificationStatuses.SENDING
+            if needs_rerender:
+                notification.subject = rendered_subject
+                notification.message = rendered_html
+            notification.save(
+                update_fields=[
+                    "retry_count",
+                    "status",
+                    "last_attempt_at",
+                    "subject",
+                    "message",
+                    "template_id",
+                    "updated_at",
+                ]
+            )
+
+    if rerender_error:
+        AuditLog.log(
+            request=None,
+            action="UPDATE",
+            obj=notification,
+            object_repr=f"Notification #{notification.id} Retry (Attempt {notification.retry_count})",
+            changes={
+                "action": "RETRY_EMAIL",
+                "retry_count": notification.retry_count,
+                "status": notification.status,
+                "success": False,
+                "error": rerender_error,
+            },
+            user=admin_user,
         )
+        raise ValidationError(rerender_error)
 
     # Re-dispatch email
-    from .template_renderer import html_to_plain_text
-    plain_text = html_to_plain_text(notification.message)
+    plain_text = (
+        rendered_text
+        if rendered_text is not None
+        else html_to_plain_text(notification.message)
+    )
 
     accepted, provider_message_id, error_message, uncertain = send_email(
         to_email=notification.recipient_email,

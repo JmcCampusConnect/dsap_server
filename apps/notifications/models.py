@@ -2,6 +2,11 @@ from django.db import models
 
 
 class NotificationStatuses(models.TextChoices):
+    # NOTE: SENT means the configured email backend *accepted* the message for
+    # delivery. It is NOT provider-confirmed delivery. DELIVERED is reserved for a
+    # provider webhook/callback that the project does not currently implement, so it
+    # is never set from a successful SMTP call. UNCERTAIN marks a lost/again-raised
+    # transport outcome where delivery may or may not have happened.
     QUEUED = "QUEUED", "Queued"
     SENDING = "SENDING", "Sending"
     SENT = "SENT", "Sent"

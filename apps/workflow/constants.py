@@ -145,3 +145,21 @@ class NotificationEventCodes:
         AllowedActions.COMPLETE: "REQ_COMPLETED",
         AllowedActions.ISSUE: "REQ_ISSUED",
     }
+
+
+# Events whose template must always remain active. Deactivation is rejected by the
+# API, and a missing/inactive template at dispatch time produces a FAILED
+# notification record instead of a silent skip.
+#
+# Only the core transactional milestones are mandatory. Non-mandatory events
+# (REQ_UNDER_VERIFICATION, REQ_STATUS_UPDATED) remain deactivatable via the
+# toggle/PATCH endpoints so administrators can opt out of secondary updates.
+MANDATORY_EVENT_CODES = frozenset(
+    {
+        NotificationEventCodes.REQ_SUBMITTED,
+        NotificationEventCodes.REQ_RETURNED,
+        NotificationEventCodes.REQ_REJECTED,
+        NotificationEventCodes.REQ_COMPLETED,
+        NotificationEventCodes.REQ_ISSUED,
+    }
+)

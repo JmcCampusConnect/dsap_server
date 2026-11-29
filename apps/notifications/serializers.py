@@ -4,7 +4,7 @@ Serializers for Notification Templates and Notification History.
 
 from rest_framework import serializers
 
-from apps.workflow.constants import NotificationEventCodes
+from apps.workflow.constants import MANDATORY_EVENT_CODES, NotificationEventCodes
 
 from .models import Notification, NotificationTemplate
 from .services import (
@@ -15,6 +15,8 @@ from .services import (
 
 
 class NotificationTemplateSerializer(serializers.ModelSerializer):
+    is_mandatory = serializers.SerializerMethodField()
+
     class Meta:
         model = NotificationTemplate
         fields = [
@@ -26,10 +28,19 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
             "subject",
             "template_body",
             "is_active",
+            "is_mandatory",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "is_mandatory", "created_at", "updated_at"]
+
+    def get_is_mandatory(self, obj) -> bool:
+        """Derived, read-only flag: True when the event is in MANDATORY_EVENT_CODES.
+
+        No database field is added; the value is computed from the event code so the
+        policy stays a single source of truth in ``apps.workflow.constants``.
+        """
+        return obj.event_code in MANDATORY_EVENT_CODES
 
     def validate_subject(self, value):
         validate_subject(value)
@@ -52,6 +63,17 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         {field: "This field cannot be changed after template creation."}
                     )
+        event_code = attrs.get("event_code", getattr(self.instance, "event_code", None))
+        is_active = attrs.get("is_active", getattr(self.instance, "is_active", True))
+        if event_code in MANDATORY_EVENT_CODES and not is_active:
+            raise serializers.ValidationError(
+                {
+                    "is_active": (
+                        f"'{event_code}' is a mandatory event; its template cannot "
+                        "be deactivated."
+                    )
+                }
+            )
         subject = attrs.get("subject", getattr(self.instance, "subject", ""))
         body = attrs.get("template_body", getattr(self.instance, "template_body", ""))
         validate_template_content(subject, body)
