@@ -7,6 +7,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import Count
+from django.utils import timezone
 from django.http import FileResponse
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -23,6 +24,7 @@ from apps.payments.serializers import PaymentDetailSerializer
 from apps.payments.services import submit_request
 from apps.requests.models import Request, RequestFieldValue
 from apps.services.models import Service, ServiceDocument, ServiceField
+from apps.workflow.constants import RequestStatuses, WorkflowStepKinds
 from apps.workflow.models import WorkflowHistory
 
 from .permissions import IsStudent, IsStudentOwner
@@ -352,9 +354,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     # ------------------------------------------------------------------
     def update(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Only draft requests can be modified.'},
+                {'detail': 'Only draft or returned requests can be modified.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -391,9 +393,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     @action(detail=True, methods=['post'], url_path='submit')
     def submit(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Only draft requests can be submitted.'},
+                {'detail': 'Only draft or returned requests can be submitted.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -443,6 +445,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
+        if request_obj.current_status == 'RETURNED':
+            return self._resubmit_returned(request_obj)
+
         payment = submit_request(
             request_obj,
             submitted_by=request.user,
@@ -466,6 +471,48 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         }
         return Response(response_data, status=status.HTTP_200_OK)
 
+    def _resubmit_returned(self, request_obj):
+        """Resubmit a RETURNED request to the step that returned it, without
+        restarting the approval chain."""
+        step = request_obj.current_step_id
+        if step is None:
+            return Response(
+                {'detail': 'Returned request has no workflow step to resume.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if step.step_kind == WorkflowStepKinds.VERIFICATION:
+            new_status = RequestStatuses.SUBMITTED
+        elif step.step_kind == WorkflowStepKinds.ISSUANCE:
+            new_status = RequestStatuses.COMPLETED
+        else:
+            new_status = RequestStatuses.PROCESSING
+
+        with transaction.atomic():
+            locked_request = Request.objects.select_for_update().get(pk=request_obj.pk)
+            if locked_request.current_status != RequestStatuses.RETURNED:
+                return Response(
+                    {'detail': 'Only returned requests can be resubmitted.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            now = timezone.now()
+            locked_request.current_status = new_status
+            locked_request.submitted_at = now
+            locked_request.save(
+                update_fields=['current_status', 'submitted_at', 'updated_at']
+            )
+            WorkflowHistory.objects.create(
+                request_id=locked_request,
+                step_id=step,
+                action_by_user_id=self.request.user,
+                action='SUBMIT',
+                remarks='Application resubmitted after revision.',
+            )
+
+        request_obj.refresh_from_db()
+        return Response(self._serialize_detail(request_obj), status=status.HTTP_200_OK)
+
     # ------------------------------------------------------------------
     # POST /api/requests/{id}/documents/
     # ------------------------------------------------------------------
@@ -477,9 +524,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     )
     def upload_document(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Documents can only be uploaded to draft requests.'},
+                {'detail': 'Documents can only be uploaded to draft or returned requests.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -530,9 +577,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     )
     def delete_document(self, request, pk=None, doc_id=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Documents can only be removed from draft requests.'},
+                {'detail': 'Documents can only be removed from draft or returned requests.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
