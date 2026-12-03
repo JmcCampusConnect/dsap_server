@@ -299,6 +299,16 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     def _serialize_detail(self, request_obj):
         return MyRequestDetailSerializer(request_obj, context={'request': self.request}).data
 
+    @staticmethod
+    def _delete_stored_file(path):
+        """Best-effort physical file removal; never raises."""
+        if not path:
+            return
+        try:
+            default_storage.delete(path)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     # POST /api/requests/
     # ------------------------------------------------------------------
@@ -565,6 +575,88 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         return Response(
             RequestDocumentSerializer(document).data,
             status=status.HTTP_201_CREATED,
+        )
+
+    # ------------------------------------------------------------------
+    # PUT /api/requests/{id}/documents/{doc_id}/replace/
+    # Atomically replace an existing document: store the new file, then
+    # delete the old DB record + physical file. The old physical file is
+    # removed only after the DB transaction commits.
+    # ------------------------------------------------------------------
+    @action(
+        detail=True,
+        methods=['put'],
+        url_path=r'documents/(?P<doc_id>[0-9]+)/replace',
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def replace_document(self, request, pk=None, doc_id=None):
+        request_obj = self.get_object()
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
+            return Response(
+                {'detail': 'Documents can only be replaced on draft or returned requests.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = DocumentUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        upload = serializer.validated_data['file']
+
+        content = upload.read()
+        file_hash = hashlib.sha256(content).hexdigest()
+        extension = Path(upload.name).suffix.lower()
+        stored_name = f"requests/{request_obj.id}/{uuid.uuid4().hex}{extension}"
+
+        new_path = None
+        old_path = None
+        new_document = None
+        try:
+            with transaction.atomic():
+                locked_request = Request.objects.select_for_update().get(pk=request_obj.pk)
+                if locked_request.current_status not in ('DRAFT', 'RETURNED'):
+                    return Response(
+                        {'detail': 'Documents can only be replaced on draft or returned requests.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                try:
+                    document = Document.objects.select_for_update().get(
+                        pk=doc_id, request_id=request_obj
+                    )
+                except Document.DoesNotExist:
+                    return Response(
+                        {'detail': 'Document not found for this request.'},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+
+                service_document = document.service_document_id
+                old_path = document.file_path
+
+                # Store the new file first, then swap the DB record.
+                new_path = default_storage.save(stored_name, ContentFile(content))
+                document.delete()
+                new_document = Document.objects.create(
+                    request_id=request_obj,
+                    service_document_id=service_document,
+                    file_path=new_path,
+                    file_hash=file_hash,
+                    verification_status='PENDING',
+                )
+
+                # Remove the old physical file only once the commit succeeds.
+                transaction.on_commit(lambda: self._delete_stored_file(old_path))
+        except Exception:
+            # Roll back the DB changes and discard the freshly stored file so
+            # the previous document (and its file) is never lost.
+            if new_path:
+                self._delete_stored_file(new_path)
+            return Response(
+                {'detail': 'Could not replace the document. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response(
+            RequestDocumentSerializer(new_document).data,
+            status=status.HTTP_200_OK,
         )
 
     # ------------------------------------------------------------------

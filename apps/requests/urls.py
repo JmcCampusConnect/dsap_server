@@ -10,6 +10,7 @@ request_create = StudentRequestViewSet.as_view({'post': 'create'})
 request_detail = StudentRequestViewSet.as_view({'get': 'retrieve', 'put': 'update'})
 request_submit = StudentRequestViewSet.as_view({'post': 'submit'})
 request_documents = StudentRequestViewSet.as_view({'post': 'upload_document'})
+request_document_replace = StudentRequestViewSet.as_view({'put': 'replace_document'})
 request_document_delete = StudentRequestViewSet.as_view({'delete': 'delete_document'})
 request_payment = StudentRequestViewSet.as_view({'get': 'payment'})
 
@@ -19,6 +20,7 @@ urlpatterns = [
     path('<int:pk>/', request_detail, name='request-detail'),
     path('<int:pk>/submit/', request_submit, name='request-submit'),
     path('<int:pk>/documents/', request_documents, name='request-documents'),
+    path('<int:pk>/documents/<int:doc_id>/replace/', request_document_replace, name='request-document-replace'),
     path('<int:pk>/documents/<int:doc_id>/', request_document_delete, name='request-document-delete'),
     path('<int:pk>/payment/', request_payment, name='request-payment'),
 
