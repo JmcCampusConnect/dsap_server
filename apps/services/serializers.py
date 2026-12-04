@@ -1,3 +1,4 @@
+import re
 from rest_framework import serializers
 from django.db import models, transaction
 from django.db.models import Count
@@ -404,6 +405,7 @@ class ServiceDocumentSerializer(serializers.ModelSerializer):
             "service_id",
             "document_name",
             "is_mandatory",
+            "group_key",
             "created_at",
             "updated_at",
         ]
@@ -413,6 +415,25 @@ class ServiceDocumentSerializer(serializers.ModelSerializer):
         if not value or not value.strip():
             raise serializers.ValidationError("Document name cannot be empty")
         return value.strip()
+
+    def validate_group_key(self, value):
+        if value is None:
+            return None
+        val = str(value).strip().lower()
+        if not val:
+            return None
+        if not re.match(r'^[a-z0-9_-]+$', val):
+            raise serializers.ValidationError(
+                "Group key must contain only lowercase letters, numbers, underscores, and hyphens."
+            )
+        return val
+
+    def validate(self, data):
+        data = super().validate(data)
+        group_key = data.get("group_key")
+        if group_key:
+            data["is_mandatory"] = False
+        return data
 
 class WorkflowStepSerializer(serializers.ModelSerializer):
     """Serializer for workflow steps associated with a service."""

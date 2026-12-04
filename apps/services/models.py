@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models.functions import Lower
 
 
 class Service(models.Model):
@@ -82,11 +83,44 @@ class ServiceDocument(models.Model):
 
     document_name = models.CharField(max_length=150)
     is_mandatory = models.BooleanField(default=True)
+    group_key = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
+        help_text="Group key for 'Any One Required' documents (e.g. 'identity_proof')."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'service_document'
+        indexes = [
+            models.Index(fields=['service_id', 'group_key'], name='idx_srv_doc_svc_group'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(group_key__isnull=True) | ~models.Q(group_key=''),
+                name='chk_srv_doc_grp_key_not_empty',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(group_key__isnull=True) | models.Q(group_key=Lower('group_key')),
+                name='chk_srv_doc_grp_key_lower',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.group_key:
+            cleaned = str(self.group_key).strip().lower()
+            self.group_key = cleaned if cleaned else None
+            if self.group_key:
+                self.is_mandatory = False
+        else:
+            self.group_key = None
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.document_name

@@ -42,6 +42,7 @@ class StudentInfoSerializer(serializers.ModelSerializer):
 class QueueDocumentSerializer(serializers.ModelSerializer):
     document_name = serializers.CharField(source='service_document_id.document_name', read_only=True)
     is_mandatory = serializers.BooleanField(source='service_document_id.is_mandatory', read_only=True)
+    group_key = serializers.CharField(source='service_document_id.group_key', read_only=True, allow_null=True)
 
     class Meta:
         model = Document
@@ -50,6 +51,7 @@ class QueueDocumentSerializer(serializers.ModelSerializer):
             'service_document_id',
             'document_name',
             'is_mandatory',
+            'group_key',
             'file_path',
             'file_hash',
             'verification_status',
