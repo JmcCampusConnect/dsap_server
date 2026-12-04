@@ -320,6 +320,30 @@ class DeptQueueViewSet(GenericViewSet):
             remarks=remarks or '',
         )
 
+    def _apply_return_transition(self, request_obj, remarks):
+        self._assert_step_permission(request_obj, AllowedActions.RETURN)
+        remarks = (remarks or '').strip()
+        if not remarks:
+            raise ValidationError({'remarks': 'Remarks are required when returning a request.'})
+
+        previous_status = request_obj.current_status
+        current_step = request_obj.current_step_id
+        request_obj.current_status = RequestStatuses.RETURNED
+        request_obj.save(update_fields=['current_status', 'updated_at'])
+        history_record = self._record_history(
+            request_obj,
+            current_step,
+            AllowedActions.RETURN,
+            remarks,
+        )
+        send_workflow_notification(
+            request_obj,
+            AllowedActions.RETURN,
+            history_obj=history_record,
+            previous_status=previous_status,
+            remarks=remarks,
+        )
+
     # ------------------------------------------------------------------
     # GET /api/department-queue/
     # ------------------------------------------------------------------
@@ -459,21 +483,25 @@ class DeptQueueViewSet(GenericViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            returns_request = new_status == 'REJECTED' and document.service_document_id.is_mandatory
+
             document.verification_status = new_status
             if new_status == 'REJECTED':
-                document.rejection_remarks = remarks
+                document.rejection_remarks = (remarks or '').strip()
             else:
                 document.rejection_remarks = None
             document.save(update_fields=['verification_status', 'rejection_remarks', 'updated_at'])
 
-            if _documents_verified(request_obj):
+            if returns_request:
+                self._apply_return_transition(request_obj, remarks)
+            elif _documents_verified(request_obj):
                 request_obj.current_status = RequestStatuses.VERIFIED
                 request_obj.save(update_fields=['current_status', 'updated_at'])
             elif request_obj.current_status == RequestStatuses.VERIFIED:
                 request_obj.current_status = RequestStatuses.SUBMITTED
                 request_obj.save(update_fields=['current_status', 'updated_at'])
 
-            if request_obj.current_status != previous_status:
+            if not returns_request and request_obj.current_status != previous_status:
                 history_record = self._record_history(
                     request_obj,
                     request_obj.current_step_id,
@@ -597,30 +625,13 @@ class DeptQueueViewSet(GenericViewSet):
     def return_request(self, request, pk=None):
         """Return the request to the student for correction. Remarks are required."""
         request_obj = self._get_request_or_403(pk)
-        self._assert_step_permission(request_obj, AllowedActions.RETURN)
-
         serializer = WorkflowActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        remarks = (serializer.validated_data.get('remarks') or '').strip()
-
-        if not remarks:
-            raise ValidationError({'remarks': 'Remarks are required when returning a request.'})
-
-        current_step = request_obj.current_step_id
+        remarks = serializer.validated_data.get('remarks')
 
         with transaction.atomic():
-            previous_status = request_obj.current_status
-            request_obj.current_status = RequestStatuses.RETURNED
-            # Keep current_step_id so when student resubmits it lands in the right step
-            request_obj.save(update_fields=['current_status', 'updated_at'])
-            history_record = self._record_history(request_obj, current_step, AllowedActions.RETURN, remarks)
-            send_workflow_notification(
-                request_obj,
-                AllowedActions.RETURN,
-                history_obj=history_record,
-                previous_status=previous_status,
-                remarks=remarks,
-            )
+            request_obj = Request.objects.select_for_update().get(pk=request_obj.pk)
+            self._apply_return_transition(request_obj, remarks)
 
         return Response(
             DeptQueueDetailSerializer(request_obj).data,
