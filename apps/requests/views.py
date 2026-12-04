@@ -7,6 +7,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import Count
+from django.utils import timezone
 from django.http import FileResponse
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -23,6 +24,7 @@ from apps.payments.serializers import PaymentDetailSerializer
 from apps.payments.services import submit_request
 from apps.requests.models import Request, RequestFieldValue
 from apps.services.models import Service, ServiceDocument, ServiceField
+from apps.workflow.constants import RequestStatuses, WorkflowStepKinds
 from apps.workflow.models import WorkflowHistory
 
 from .permissions import IsStudent, IsStudentOwner
@@ -100,7 +102,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
                     'PROCESSING': 0,
                     'COMPLETED': 0,
                     'ISSUED': 0,
-                    'REJECTED': 0,
                     'RETURNED': 0,
                 }
             )
@@ -120,7 +121,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
             'PROCESSING': 0,
             'COMPLETED': 0,
             'ISSUED': 0,
-            'REJECTED': 0,
             'RETURNED': 0,
         }
 
@@ -297,6 +297,16 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     def _serialize_detail(self, request_obj):
         return MyRequestDetailSerializer(request_obj, context={'request': self.request}).data
 
+    @staticmethod
+    def _delete_stored_file(path):
+        """Best-effort physical file removal; never raises."""
+        if not path:
+            return
+        try:
+            default_storage.delete(path)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     # POST /api/requests/
     # ------------------------------------------------------------------
@@ -352,9 +362,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     # ------------------------------------------------------------------
     def update(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Only draft requests can be modified.'},
+                {'detail': 'Only draft or returned requests can be modified.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -391,9 +401,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     @action(detail=True, methods=['post'], url_path='submit')
     def submit(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Only draft requests can be submitted.'},
+                {'detail': 'Only draft or returned requests can be submitted.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -443,6 +453,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
+        if request_obj.current_status == 'RETURNED':
+            return self._resubmit_returned(request_obj)
+
         payment = submit_request(
             request_obj,
             submitted_by=request.user,
@@ -466,6 +479,48 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         }
         return Response(response_data, status=status.HTTP_200_OK)
 
+    def _resubmit_returned(self, request_obj):
+        """Resubmit a RETURNED request to the step that returned it, without
+        restarting the approval chain."""
+        step = request_obj.current_step_id
+        if step is None:
+            return Response(
+                {'detail': 'Returned request has no workflow step to resume.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if step.step_kind == WorkflowStepKinds.VERIFICATION:
+            new_status = RequestStatuses.SUBMITTED
+        elif step.step_kind == WorkflowStepKinds.ISSUANCE:
+            new_status = RequestStatuses.COMPLETED
+        else:
+            new_status = RequestStatuses.PROCESSING
+
+        with transaction.atomic():
+            locked_request = Request.objects.select_for_update().get(pk=request_obj.pk)
+            if locked_request.current_status != RequestStatuses.RETURNED:
+                return Response(
+                    {'detail': 'Only returned requests can be resubmitted.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            now = timezone.now()
+            locked_request.current_status = new_status
+            locked_request.submitted_at = now
+            locked_request.save(
+                update_fields=['current_status', 'submitted_at', 'updated_at']
+            )
+            WorkflowHistory.objects.create(
+                request_id=locked_request,
+                step_id=step,
+                action_by_user_id=self.request.user,
+                action='SUBMIT',
+                remarks='Application resubmitted after revision.',
+            )
+
+        request_obj.refresh_from_db()
+        return Response(self._serialize_detail(request_obj), status=status.HTTP_200_OK)
+
     # ------------------------------------------------------------------
     # POST /api/requests/{id}/documents/
     # ------------------------------------------------------------------
@@ -477,9 +532,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     )
     def upload_document(self, request, pk=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Documents can only be uploaded to draft requests.'},
+                {'detail': 'Documents can only be uploaded to draft or returned requests.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -521,6 +576,88 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
         )
 
     # ------------------------------------------------------------------
+    # PUT /api/requests/{id}/documents/{doc_id}/replace/
+    # Atomically replace an existing document: store the new file, then
+    # delete the old DB record + physical file. The old physical file is
+    # removed only after the DB transaction commits.
+    # ------------------------------------------------------------------
+    @action(
+        detail=True,
+        methods=['put'],
+        url_path=r'documents/(?P<doc_id>[0-9]+)/replace',
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def replace_document(self, request, pk=None, doc_id=None):
+        request_obj = self.get_object()
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
+            return Response(
+                {'detail': 'Documents can only be replaced on draft or returned requests.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = DocumentUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        upload = serializer.validated_data['file']
+
+        content = upload.read()
+        file_hash = hashlib.sha256(content).hexdigest()
+        extension = Path(upload.name).suffix.lower()
+        stored_name = f"requests/{request_obj.id}/{uuid.uuid4().hex}{extension}"
+
+        new_path = None
+        old_path = None
+        new_document = None
+        try:
+            with transaction.atomic():
+                locked_request = Request.objects.select_for_update().get(pk=request_obj.pk)
+                if locked_request.current_status not in ('DRAFT', 'RETURNED'):
+                    return Response(
+                        {'detail': 'Documents can only be replaced on draft or returned requests.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                try:
+                    document = Document.objects.select_for_update().get(
+                        pk=doc_id, request_id=request_obj
+                    )
+                except Document.DoesNotExist:
+                    return Response(
+                        {'detail': 'Document not found for this request.'},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+
+                service_document = document.service_document_id
+                old_path = document.file_path
+
+                # Store the new file first, then swap the DB record.
+                new_path = default_storage.save(stored_name, ContentFile(content))
+                document.delete()
+                new_document = Document.objects.create(
+                    request_id=request_obj,
+                    service_document_id=service_document,
+                    file_path=new_path,
+                    file_hash=file_hash,
+                    verification_status='PENDING',
+                )
+
+                # Remove the old physical file only once the commit succeeds.
+                transaction.on_commit(lambda: self._delete_stored_file(old_path))
+        except Exception:
+            # Roll back the DB changes and discard the freshly stored file so
+            # the previous document (and its file) is never lost.
+            if new_path:
+                self._delete_stored_file(new_path)
+            return Response(
+                {'detail': 'Could not replace the document. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response(
+            RequestDocumentSerializer(new_document).data,
+            status=status.HTTP_200_OK,
+        )
+
+    # ------------------------------------------------------------------
     # DELETE /api/requests/{id}/documents/{doc_id}/
     # ------------------------------------------------------------------
     @action(
@@ -530,9 +667,9 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
     )
     def delete_document(self, request, pk=None, doc_id=None):
         request_obj = self.get_object()
-        if request_obj.current_status != 'DRAFT':
+        if request_obj.current_status not in ('DRAFT', 'RETURNED'):
             return Response(
-                {'detail': 'Documents can only be removed from draft requests.'},
+                {'detail': 'Documents can only be removed from draft or returned requests.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
