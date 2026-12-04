@@ -57,23 +57,6 @@ DEFAULT_TEMPLATES = [
         "is_active": True,
     },
     {
-        "event_code": "REQ_REJECTED",
-        "channel": "EMAIL",
-        "name": "Request Rejected",
-        "description": "Sent to student when a request is rejected.",
-        "subject": "Application Rejected - {request_number}",
-        "template_body": (
-            "<p>Dear {student_name},</p>\n"
-            "<p>Your request <strong>{request_number}</strong> for <strong>{service_name}</strong> could not be processed and has been rejected.</p>\n"
-            "<p>Status: <strong>{new_status}</strong></p>\n"
-            "<p><strong>Reason:</strong> {remarks}</p>\n"
-            "<p>If you have any queries, please contact the department or check the portal: "
-            "<a href=\"{portal_url}\">{portal_url}</a></p>\n"
-            "<p>Regards,<br/>Controller of Examinations</p>"
-        ),
-        "is_active": True,
-    },
-    {
         "event_code": "REQ_COMPLETED",
         "channel": "EMAIL",
         "name": "Request Completed",

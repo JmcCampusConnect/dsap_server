@@ -27,7 +27,6 @@ class AllowedActions:
     PAYMENT_VERIFY = "PAYMENT_VERIFY"
     CONFIRM_PAYMENT = "CONFIRM_PAYMENT"
     REJECT_PAYMENT = "REJECT_PAYMENT"
-    REJECT = "REJECT"
     RETURN = "RETURN"
     FORWARD = "FORWARD"
     COMPLETE = "COMPLETE"
@@ -38,7 +37,6 @@ class AllowedActions:
         return [
             cls.CONFIRM_PAYMENT,
             cls.REJECT_PAYMENT,
-            cls.REJECT,
             cls.RETURN,
             cls.FORWARD,
             cls.COMPLETE,
@@ -49,7 +47,6 @@ class AllowedActions:
 ALLOWED_ACTION_CHOICES = [
     (AllowedActions.CONFIRM_PAYMENT, "Confirm Payment"),
     (AllowedActions.REJECT_PAYMENT, "Reject Payment"),
-    (AllowedActions.REJECT, "Reject"),
     (AllowedActions.RETURN, "Return for Revision"),
     (AllowedActions.FORWARD, "Forward to Next Step"),
     (AllowedActions.COMPLETE, "Mark as Completed"),
@@ -88,7 +85,6 @@ def configure_role_action(
         "document verification",
     }:
         return [
-            AllowedActions.REJECT,
             AllowedActions.RETURN,
             AllowedActions.FORWARD,
         ]
@@ -111,7 +107,6 @@ class RequestStatuses:
     PROCESSING = "PROCESSING"
     COMPLETED = "COMPLETED"
     ISSUED = "ISSUED"
-    REJECTED = "REJECTED"
     RETURNED = "RETURNED"
 
 
@@ -121,7 +116,6 @@ class NotificationEventCodes:
     REQ_COMPLETED = "REQ_COMPLETED"
     REQ_ISSUED = "REQ_ISSUED"
     REQ_RETURNED = "REQ_RETURNED"
-    REQ_REJECTED = "REQ_REJECTED"
     REQ_FORWARDED = "REQ_FORWARDED"
     REQ_STATUS_UPDATED = "REQ_STATUS_UPDATED"
 
@@ -133,7 +127,6 @@ class NotificationEventCodes:
             cls.REQ_COMPLETED,
             cls.REQ_ISSUED,
             cls.REQ_RETURNED,
-            cls.REQ_REJECTED,
             cls.REQ_STATUS_UPDATED,
         )
 
@@ -141,7 +134,6 @@ class NotificationEventCodes:
     ACTION_EVENT_MAP = {
         AllowedActions.FORWARD: "REQ_UNDER_VERIFICATION",
         AllowedActions.RETURN: "REQ_RETURNED",
-        AllowedActions.REJECT: "REQ_REJECTED",
         AllowedActions.COMPLETE: "REQ_COMPLETED",
         AllowedActions.ISSUE: "REQ_ISSUED",
     }

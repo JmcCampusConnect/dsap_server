@@ -102,7 +102,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
                     'PROCESSING': 0,
                     'COMPLETED': 0,
                     'ISSUED': 0,
-                    'REJECTED': 0,
                     'RETURNED': 0,
                 }
             )
@@ -122,7 +121,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
             'PROCESSING': 0,
             'COMPLETED': 0,
             'ISSUED': 0,
-            'REJECTED': 0,
             'RETURNED': 0,
         }
 

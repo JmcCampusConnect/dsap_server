@@ -69,7 +69,6 @@ class ReportSummaryView(APIView):
             RequestStatuses.PROCESSING: 0,
             RequestStatuses.COMPLETED: 0,
             RequestStatuses.ISSUED: 0,
-            RequestStatuses.REJECTED: 0,
             RequestStatuses.RETURNED: 0,
         }
         status_rows = (
@@ -334,7 +333,6 @@ class ReportOptionsView(APIView):
             RequestStatuses.PROCESSING,
             RequestStatuses.COMPLETED,
             RequestStatuses.ISSUED,
-            RequestStatuses.REJECTED,
             RequestStatuses.RETURNED,
         ]
 

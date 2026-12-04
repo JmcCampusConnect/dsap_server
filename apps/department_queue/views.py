@@ -9,7 +9,6 @@ Endpoint summary:
   PATCH  /api/department-queue/{id}/documents/{doc_id}/ Verify / reject a document
   POST   /api/department-queue/{id}/forward/            Forward to next workflow step
   POST   /api/department-queue/{id}/return/             Return to student for correction
-  POST   /api/department-queue/{id}/reject/             Reject the request
   POST   /api/department-queue/{id}/complete/           Advance from completion to issuance
   POST   /api/department-queue/{id}/issue/              Issue the completed request
   GET    /api/department-queue/{id}/history/            Chronological workflow history
@@ -74,11 +73,6 @@ _TRANSITION_RULES = {
         RequestStatuses.PROCESSING,
     },
     AllowedActions.RETURN:   {
-        RequestStatuses.SUBMITTED,
-        RequestStatuses.VERIFIED,
-        RequestStatuses.PROCESSING,
-    },
-    AllowedActions.REJECT:   {
         RequestStatuses.SUBMITTED,
         RequestStatuses.VERIFIED,
         RequestStatuses.PROCESSING,
@@ -623,45 +617,6 @@ class DeptQueueViewSet(GenericViewSet):
             send_workflow_notification(
                 request_obj,
                 AllowedActions.RETURN,
-                history_obj=history_record,
-                previous_status=previous_status,
-                remarks=remarks,
-            )
-
-        return Response(
-            DeptQueueDetailSerializer(request_obj).data,
-            status=status.HTTP_200_OK,
-        )
-
-    # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
-    # POST /api/department-queue/{id}/reject/
-    # ------------------------------------------------------------------
-
-    @action(detail=True, methods=['post'], url_path='reject')
-    def reject(self, request, pk=None):
-        """Reject the request from an authorized workflow step. Remarks required."""
-        request_obj = self._get_request_or_403(pk)
-        self._assert_step_permission(request_obj, AllowedActions.REJECT)
-
-        serializer = WorkflowActionSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        remarks = (serializer.validated_data.get('remarks') or '').strip()
-
-        if not remarks:
-            raise ValidationError({'remarks': 'Remarks are required when rejecting a request.'})
-
-        current_step = request_obj.current_step_id
-
-        with transaction.atomic():
-            previous_status = request_obj.current_status
-            request_obj.current_status = RequestStatuses.REJECTED
-            request_obj.completed_at = timezone.now()
-            request_obj.save(update_fields=['current_status', 'completed_at', 'updated_at'])
-            history_record = self._record_history(request_obj, current_step, AllowedActions.REJECT, remarks)
-            send_workflow_notification(
-                request_obj,
-                AllowedActions.REJECT,
                 history_obj=history_record,
                 previous_status=previous_status,
                 remarks=remarks,
