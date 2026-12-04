@@ -37,6 +37,10 @@ from apps.documents.models import Document
 from apps.payments.services import PaymentFlowError
 from apps.requests.models import Request
 from apps.services.models import ServiceDocument
+from apps.services.document_validation import (
+    are_documents_verified,
+    validate_request_document_requirements,
+)
 from apps.workflow.constants import (
     AllowedActions,
     RequestStatuses,
@@ -84,27 +88,7 @@ _TRANSITION_RULES = {
 
 def _documents_verified(request_obj):
     """Return whether all required and all uploaded documents are verified."""
-    mandatory_ids = set(
-        ServiceDocument.objects.filter(
-            service_id=request_obj.service_id,
-            is_mandatory=True,
-        ).values_list('id', flat=True)
-    )
-    documents = list(
-        Document.objects.filter(request_id=request_obj).values(
-            'service_document_id_id',
-            'verification_status',
-        )
-    )
-    uploaded_mandatory_ids = {
-        document['service_document_id_id']
-        for document in documents
-        if document['service_document_id_id'] in mandatory_ids
-    }
-    return (
-        mandatory_ids.issubset(uploaded_mandatory_ids)
-        and all(document['verification_status'] == 'VERIFIED' for document in documents)
-    )
+    return are_documents_verified(request_obj)
 
 
 def _status_for_step(step, documents_verified):
@@ -539,38 +523,11 @@ class DeptQueueViewSet(GenericViewSet):
         self._assert_step_permission(request_obj, AllowedActions.FORWARD)
 
         # All required documents must be uploaded, and every uploaded document verified.
-        if not _documents_verified(request_obj):
-            mandatory_doc_ids = set(
-                ServiceDocument.objects
-                .filter(service_id=request_obj.service_id, is_mandatory=True)
-                .values_list('id', flat=True)
-            )
-            documents = list(
-                Document.objects.filter(request_id=request_obj).values(
-                    'service_document_id_id',
-                    'verification_status',
-                    'service_document_id__document_name',
-                )
-            )
-            uploaded_mandatory_ids = {
-                document['service_document_id_id']
-                for document in documents
-                if document['service_document_id_id'] in mandatory_doc_ids
-            }
-            missing_ids = mandatory_doc_ids - uploaded_mandatory_ids
-            unverified_names = list(
-                ServiceDocument.objects.filter(id__in=missing_ids).values_list(
-                    'document_name', flat=True
-                )
-            )
-            unverified_names.extend(
-                document['service_document_id__document_name']
-                for document in documents
-                if document['verification_status'] != 'VERIFIED'
-            )
+        val_result = validate_request_document_requirements(request_obj)
+        if not val_result['is_forwarding_valid']:
             raise ValidationError({
                 'detail': 'All required and uploaded documents must be verified before forwarding.',
-                'unverified_documents': unverified_names,
+                'unverified_documents': val_result['unverified_documents'],
             })
 
         # Find the next workflow step

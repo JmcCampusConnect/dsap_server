@@ -25,6 +25,7 @@ from apps.payments.services import submit_request
 from apps.requests.models import Request, RequestFieldValue
 from apps.services.models import Service, ServiceDocument, ServiceField
 from apps.workflow.constants import RequestStatuses, WorkflowStepKinds
+from apps.services.document_validation import validate_request_document_requirements
 from apps.workflow.models import WorkflowHistory
 
 from .permissions import IsStudent, IsStudentOwner
@@ -431,26 +432,25 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
                 .values_list('field_label', flat=True)
             )
 
-        # 2) All mandatory documents must have at least one upload
-        mandatory_doc_ids = set(
-            ServiceDocument.objects
-            .filter(service_id=service, is_mandatory=True)
-            .values_list('id', flat=True)
-        )
-        uploaded_doc_ids = set(
-            Document.objects
-            .filter(request_id=request_obj, service_document_id_id__in=mandatory_doc_ids)
-            .values_list('service_document_id_id', flat=True)
-        )
-        missing_docs = mandatory_doc_ids - uploaded_doc_ids
-        if missing_docs:
-            errors['missing_documents'] = list(
-                ServiceDocument.objects
-                .filter(id__in=missing_docs)
-                .values_list('document_name', flat=True)
-            )
+        # 2) All mandatory and group-based documents must be uploaded
+        doc_validation = validate_request_document_requirements(request_obj)
+        if not doc_validation['is_submission_valid']:
+            errors['missing_documents'] = doc_validation['missing_documents']
+            if doc_validation['missing_groups']:
+                errors['missing_groups'] = doc_validation['missing_groups']
 
         if errors:
+            detail_parts = []
+            if errors.get('missing_fields'):
+                detail_parts.append(
+                    f"Missing required fields: {', '.join(errors['missing_fields'])}."
+                )
+            if errors.get('missing_documents'):
+                detail_parts.append(
+                    f"Missing required documents: {'; '.join(errors['missing_documents'])}."
+                )
+            if detail_parts:
+                errors['detail'] = " ".join(detail_parts)
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
         if request_obj.current_status == 'RETURNED':
