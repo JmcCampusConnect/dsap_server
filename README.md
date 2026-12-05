@@ -71,6 +71,19 @@ python manage.py createsuperuser
 python manage.py runserver
 ```
 
+For a complete local reset, configure `.env` first, then run:
+
+```bash
+python reset_db_and_run.py
+```
+
+The script drops and recreates the PostgreSQL database configured by
+`DATABASE_URL`, runs `makemigrations`, `migrate`, and all seeders, then starts
+the server at `0.0.0.0:8000`. It runs without a confirmation prompt and refuses
+to reset the database unless `DEBUG=True`. This permanently deletes all data in
+the configured database; do not use it with a database containing data you
+need to keep.
+
 This checkout does not currently include a Celery app or dependency. The offline payment reminder command below is intended to be invoked by the deployment's operating-system scheduler.
 
 The API runs at `http://localhost:8000/api/v1` by default.
