@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 
 
@@ -89,6 +91,51 @@ class User(models.Model):
 
     def __str__(self):
         return self.username
-    
-    
+
+
+class UserSession(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    session_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        "accounts.User",
+        db_column="user_id",
+        on_delete=models.CASCADE,
+        related_name="sessions",
+    )
+    tab_id_hash = models.CharField(max_length=64, db_index=True)
+    refresh_token_hash = models.CharField(max_length=64, unique=True)
+    previous_refresh_token_hash = models.CharField(max_length=64, blank=True, default="")
+    rotated_at = models.DateTimeField(null=True, blank=True)
+    refresh_expires_at = models.DateTimeField()
+    absolute_expires_at = models.DateTimeField()
+    last_activity_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_reason = models.CharField(max_length=32, blank=True, default="")
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "user_session"
+        indexes = [
+            models.Index(fields=["user", "revoked_at"]),
+            models.Index(fields=["previous_refresh_token_hash"]),
+            models.Index(fields=["absolute_expires_at"]),
+        ]
+
+    def active(self):
+        return self.revoked_at is None
+
+    def status(self, now=None):
+        from django.utils import timezone
+
+        now = now or timezone.now()
+        if self.revoked_at is not None:
+            return "revoked"
+        if now >= self.absolute_expires_at or now >= self.refresh_expires_at:
+            return "expired"
+        idle_timeout = getattr(self, "_idle_timeout", None)
+        if idle_timeout is not None and now - self.last_activity_at > idle_timeout:
+            return "idle_expired"
+        return "active"
     

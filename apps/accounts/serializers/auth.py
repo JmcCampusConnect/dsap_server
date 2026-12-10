@@ -4,7 +4,6 @@ from rest_framework.exceptions import AuthenticationFailed
 from django.contrib.auth.hashers import check_password
 from ..role_constants import get_accessible_menus
 from ..models import User
-import time
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -26,9 +25,6 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         self.user = user
 
-        refresh = self.get_token(user)
-        refresh['session_started_at'] = int(time.time())
-
         role_name = user.role_name or ""
         data = {
             "username": user.username,
@@ -36,12 +32,11 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             "role_id": user.role_id.id if user.role_id else None,
             "service_department_id": getattr(user.service_department_id, 'id', None) if user.service_department_id else None,
             "menus": get_accessible_menus(role_name) if role_name else [],
-            "refresh": str(refresh),
         }
         return data
 
 
-class ValidateTokenSerializer(serializers.Serializer):
+class MeSerializer(serializers.Serializer):
     username = serializers.CharField()
     email = serializers.EmailField(allow_null=True, allow_blank=True)
     student_name = serializers.CharField(allow_null=True, allow_blank=True)

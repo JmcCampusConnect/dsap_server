@@ -131,12 +131,25 @@ JWT_ACCESS_TOKEN_LIFETIME_MIN = int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MI
 JWT_REFRESH_TOKEN_LIFETIME_DAYS = int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '7'))  # 7 days
 REFRESH_COOKIE_PERSISTENT_AGE = 60 * 60 * 24 * JWT_REFRESH_TOKEN_LIFETIME_DAYS
 
+ACCESS_TOKEN_LIFETIME = timedelta(minutes=int(os.environ.get('ACCESS_TOKEN_LIFETIME_MINUTES', '15')))
+SESSION_REFRESH_SLIDING_LIFETIME = timedelta(days=int(os.environ.get('SESSION_REFRESH_SLIDING_LIFETIME_DAYS', '7')))
+SESSION_ABSOLUTE_LIFETIME = timedelta(hours=int(os.environ.get('SESSION_ABSOLUTE_LIFETIME_HOURS', '24')))
+SESSION_IDLE_TIMEOUT = {
+    'SYSTEM_ADMIN': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_ADMIN_MINUTES', '15'))),
+    'SERVICE_DEPT_ADMIN': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_ADMIN_MINUTES', '15'))),
+    'SERVICE_DEPT_STAFF': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_STAFF_MINUTES', '30'))),
+    'STUDENT': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_STAFF_MINUTES', '30'))),
+}
+SESSION_REFRESH_REUSE_GRACE_SECONDS = int(os.environ.get('SESSION_REFRESH_REUSE_GRACE_SECONDS', '10'))
+SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS = int(os.environ.get('SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS', '60'))
+
 # ----------------------------------------------------------------------
 # Django REST Framework
 # ----------------------------------------------------------------------
 REST_FRAMEWORK = {
+    'EXCEPTION_HANDLER': 'common.exceptions.drf_exception_handler_with_codes',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'apps.accounts.authentication.SessionJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.AllowAny',

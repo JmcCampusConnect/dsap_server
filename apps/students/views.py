@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from apps.accounts.models import Role, User
 from apps.accounts.serializers import ResetPasswordSerializer
 from apps.audit.models import AuditLog
+from apps.accounts.services import revoke_user_sessions
 from apps.departments.models import AcademicDepartment
 from common.pagination import StandardPagination
 
@@ -361,6 +362,7 @@ class StudentViewSet(viewsets.ModelViewSet):
         if instance.user_id:
             instance.user_id.is_active = False
             instance.user_id.save(update_fields=['is_active', 'updated_at'])
+            revoke_user_sessions(instance.user_id, "admin_disabled")
 
         AuditLog.log(
             request=request,
@@ -407,6 +409,7 @@ class StudentViewSet(viewsets.ModelViewSet):
                 serializer.validated_data['password']
             )
             instance.user_id.save(update_fields=['password_hash', 'updated_at'])
+            revoke_user_sessions(instance.user_id, "password_changed")
 
         AuditLog.log(
             request=request,

@@ -1,150 +1,168 @@
-import time
 import re
+import uuid
+from datetime import timedelta
+
+import jwt
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.throttling import ScopedRateThrottle
-from rest_framework.exceptions import AuthenticationFailed, ValidationError
-from rest_framework_simplejwt.tokens import RefreshToken, AccessToken
 from rest_framework_simplejwt.views import TokenObtainPairView
-from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
+from rest_framework_simplejwt.tokens import AccessToken
 
-from apps.accounts.tokens import CustomRefreshToken
+from apps.accounts.models import User, UserSession
+from apps.accounts.services import (
+    compare_hash,
+    generate_refresh_token,
+    hash_refresh_token,
+    hash_tab_id,
+    parse_refresh_token,
+)
 from apps.audit.models import AuditLog
-from ..serializers import CustomTokenObtainPairSerializer, ValidateTokenSerializer
+from ..serializers import CustomTokenObtainPairSerializer, MeSerializer
 from ..role_constants import get_accessible_menus, get_capabilities
-from ..models import User
 
 
-if settings.DEBUG:
-    REFRESH_COOKIE_NAME = "refresh"
-    TAB_REFRESH_COOKIE_PREFIX = "refresh"
-    REFRESH_COOKIE_PATH = "/"
-    TAB_REFRESH_COOKIE_PATH = "/"
-    COOKIE_SECURE = False
-else:
-    REFRESH_COOKIE_NAME = "__Host-refresh"
-    TAB_REFRESH_COOKIE_PREFIX = "__Secure-refresh"
-    REFRESH_COOKIE_PATH = "/api/auth/refresh/"
-    TAB_REFRESH_COOKIE_PATH = "/api/auth/"
-    COOKIE_SECURE = True
-
-
-def _get_refresh_cookie_name(request) -> str:
+def get_tab_id(request):
     tab_id = request.headers.get("X-Auth-Tab-ID")
-    if tab_id is None:
-        return REFRESH_COOKIE_NAME
-    if not re.fullmatch(r"[0-9a-f]{32}", tab_id):
-        raise ValidationError("Invalid authentication tab identifier.")
-    return f"{TAB_REFRESH_COOKIE_PREFIX}-{tab_id}"
+    if not tab_id or not re.fullmatch(r"[0-9a-f]{32}", tab_id):
+        return None
+    return tab_id
 
 
-def _get_refresh_cookie_path(cookie_name: str) -> str:
-    if cookie_name.startswith(f"{TAB_REFRESH_COOKIE_PREFIX}-"):
-        return TAB_REFRESH_COOKIE_PATH
-    return REFRESH_COOKIE_PATH
+def tab_error_response(request):
+    from rest_framework.exceptions import ValidationError
 
-
-def _set_refresh_cookie(
-    response,
-    refresh_token: str,
-    max_age: int = None,
-    cookie_name: str = REFRESH_COOKIE_NAME,
-    cookie_path: str = REFRESH_COOKIE_PATH,
-) -> None:
-    response.set_cookie(
-        cookie_name,
-        refresh_token,
-        max_age=max_age,
-        httponly=True,
-        secure=COOKIE_SECURE,
-        samesite="Strict",
-        path=cookie_path,
+    raise ValidationError(
+        {"detail": "Authentication tab identifier is required.", "code": "tab_id_required"}
     )
 
 
-class LoginView(TokenObtainPairView):
+def cookie_name(tab_id):
+    if settings.DEBUG:
+        return f"refresh-{tab_id}"
+    return f"__Secure-refresh-{tab_id}"
 
+
+def cookie_path():
+    return "/api/auth/"
+
+
+def set_refresh_cookie(response, refresh_token, tab_id):
+    response.set_cookie(
+        cookie_name(tab_id),
+        refresh_token,
+        max_age=None,
+        httponly=True,
+        secure=not settings.DEBUG,
+        samesite="Strict",
+        path=cookie_path(),
+    )
+
+
+def delete_refresh_cookie(response, tab_id):
+    response.delete_cookie(cookie_name(tab_id), path=cookie_path())
+
+
+def get_ip_address(request):
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR")
+
+
+def issue_access_token(user, session_id):
+    token = AccessToken.for_user(user)
+    token["sid"] = str(session_id)
+    token["role"] = user.role_name or ""
+    return str(token)
+
+
+def session_expired(session, now):
+    if session.revoked_at is not None:
+        return True
+    if now >= session.absolute_expires_at or now >= session.refresh_expires_at:
+        return True
+    idle_timeout = settings.SESSION_IDLE_TIMEOUT.get(
+        session.user.role_name,
+        timedelta(minutes=30),
+    )
+    if now - session.last_activity_at > idle_timeout:
+        return True
+    return False
+
+
+class LoginView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
     def post(self, request, *args, **kwargs):
-        user = None
-        try:
-            serializer = self.get_serializer(data=request.data)
-            serializer.is_valid(raise_exception=True)
-            user = serializer.user
+        tab_id = get_tab_id(request)
+        if tab_id is None:
+            tab_error_response(request)
 
-            refresh_token_str = serializer.validated_data.get('refresh')
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.user
 
-            access_token = AccessToken.for_user(user)
-            session_started_at = int(time.time())
-            access_token['session_started_at'] = session_started_at
-            access_token['role'] = user.role_name or ""
+        now = timezone.now()
+        absolute_expires_at = now + settings.SESSION_ABSOLUTE_LIFETIME
+        refresh_expires_at = min(
+            now + settings.SESSION_REFRESH_SLIDING_LIFETIME,
+            absolute_expires_at,
+        )
 
-            response = Response({
-                'access': str(access_token),
-            }, status=status.HTTP_200_OK)
-
-            cookie_name = _get_refresh_cookie_name(request)
-            _set_refresh_cookie(
-                response,
-                refresh_token_str,
-                max_age=None,
-                cookie_name=cookie_name,
-                cookie_path=_get_refresh_cookie_path(cookie_name),
+        with transaction.atomic():
+            session = UserSession.objects.create(
+                user=user,
+                tab_id_hash=hash_tab_id(tab_id),
+                refresh_token_hash="",
+                refresh_expires_at=refresh_expires_at,
+                absolute_expires_at=absolute_expires_at,
+                last_activity_at=now,
+                ip_address=get_ip_address(request),
+                user_agent=request.META.get("HTTP_USER_AGENT", "")[:255],
             )
+            refresh_token = generate_refresh_token(session.session_id)
+            session.refresh_token_hash = hash_refresh_token(refresh_token)
+            session.save(update_fields=["refresh_token_hash"])
 
-            AuditLog.log(
-                request=request,
-                action='LOGIN',
-                object_repr=f"User logged in" + (f" ({user.username})"),
-                changes={'success': True},
-                obj=user,
-                user=user
-            )
+        access_token = issue_access_token(user, session.session_id)
+        user.last_login = now
+        user.save(update_fields=["last_login"])
 
-            user.last_login = timezone.now()
-            user.save(update_fields=['last_login'])
+        AuditLog.log(
+            request=request,
+            action="LOGIN",
+            object_repr=f"User logged in ({user.username})",
+            changes={"success": True, "session_id": str(session.session_id)},
+            obj=user,
+            user=user,
+        )
 
-            return response
-
-        except AuthenticationFailed as e:
-            raise
-
-        except Exception as e:
-            raise
+        response = Response({"access": access_token}, status=status.HTTP_200_OK)
+        set_refresh_cookie(response, refresh_token, tab_id)
+        return response
 
 
-class ValidateTokenView(APIView):
-
+class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         user = request.user
-
-        if not user.is_active:
-            return Response(
-                {"detail": "User account is inactive"},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        access_payload = request.auth.payload
-        session_started_at = access_payload.get('session_started_at')
-
-        student = getattr(user, 'student', None)
-
+        student = getattr(user, "student", None)
         role_name = user.role_name or ""
         department = ""
         department_name = None
         degree = None
         branch = None
+
         if role_name == "STUDENT":
             if student:
                 academic_department = student.academic_department_id
@@ -152,7 +170,7 @@ class ValidateTokenView(APIView):
                 department_name = academic_department.code
                 degree = academic_department.degree
                 branch = academic_department.branch
-                department = ' - '.join(
+                department = " - ".join(
                     part for part in (
                         academic_department.code,
                         academic_department.degree,
@@ -163,166 +181,264 @@ class ValidateTokenView(APIView):
             if user.service_department_id:
                 department = user.service_department_id.name
 
-        menus = get_accessible_menus(role_name)
-        capabilities = get_capabilities(role_name)
-
         data = {
-            'username': user.username,
-            'email': user.email,
-            'student_name': student.name if student else None,
-            'register_number': student.register_number if student else None,
-            'mobile_number': student.mobile_number if student else None,
-            'year_of_admission': student.year_of_admission if student else None,
-            'dob': student.dob if student else None,
-            'section': student.section if student else None,
-            'stream': student.stream if student else None,
-            'role': role_name,
-            'role_id': user.role_id.id if user.role_id else None,
-            'service_department_id': getattr(user.service_department_id, 'id', None) if user.service_department_id else None,
-            'is_active': user.is_active,
-            'department': department,
-            'department_name': department_name,
-            'degree': degree,
-            'branch': branch,
-            'menus': menus,
-            'capabilities': capabilities,
-            'session_started_at': session_started_at,
+            "username": user.username,
+            "email": user.email,
+            "student_name": student.name if student else None,
+            "register_number": student.register_number if student else None,
+            "mobile_number": student.mobile_number if student else None,
+            "year_of_admission": student.year_of_admission if student else None,
+            "dob": student.dob if student else None,
+            "section": student.section if student else None,
+            "stream": student.stream if student else None,
+            "role": role_name,
+            "role_id": user.role_id.id if user.role_id else None,
+            "service_department_id": getattr(user.service_department_id, "id", None) if user.service_department_id else None,
+            "is_active": user.is_active,
+            "department": department,
+            "department_name": department_name,
+            "degree": degree,
+            "branch": branch,
+            "menus": get_accessible_menus(role_name),
+            "capabilities": get_capabilities(role_name),
+            "session_started_at": request.auth.payload.get("session_started_at"),
         }
-
-        serializer = ValidateTokenSerializer(data=data)
+        serializer = MeSerializer(data=data)
         serializer.is_valid(raise_exception=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 class CookieTokenRefreshView(APIView):
-
     permission_classes = [AllowAny]
 
-    def post(self, request, *args, **kwargs):
-        cookie_name = _get_refresh_cookie_name(request)
-        refresh_token = request.COOKIES.get(cookie_name)
+    def post(self, request):
+        tab_id = get_tab_id(request)
+        if tab_id is None:
+            tab_error_response(request)
+
+        refresh_token = request.COOKIES.get(cookie_name(tab_id))
         if not refresh_token:
             return Response(
-                {"detail": "Refresh token is missing.", "code": "refresh_token_missing"},
-                status=status.HTTP_401_UNAUTHORIZED
+                {"detail": "Refresh token is missing.", "code": "invalid_refresh"},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        try:
-            old_token = RefreshToken(refresh_token)
-        except TokenError as e:
-            response = Response({"detail": str(e)}, status=status.HTTP_401_UNAUTHORIZED)
-            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
-            return response
-
-        try:
-            user = User.objects.get(id=old_token['user_id'])
-        except User.DoesNotExist:
-            response = Response({"detail": "User not found."}, status=status.HTTP_401_UNAUTHORIZED)
-            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
-            return response
-
-        if not user.is_active:
-            response = Response({"detail": "User account is inactive."}, status=status.HTTP_403_FORBIDDEN)
-            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
-            return response
-
-        session_started_at = old_token.payload.get('session_started_at')
-
-        try:
-            new_refresh = CustomRefreshToken.for_user(user, session_started_at=session_started_at)
-        except Exception:
-            response = Response(
-                {"detail": "Refresh token reuse detected.", "code": "token_reuse_detected"},
-                status=status.HTTP_401_UNAUTHORIZED
+        session_id_text = parse_refresh_token(refresh_token)
+        if session_id_text is None:
+            return Response(
+                {"detail": "Refresh token is invalid.", "code": "invalid_refresh"},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
-            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
-            return response
-
         try:
-            old_token.blacklist()
-        except TokenError:
-            response = Response(
-                {"detail": "Refresh token reuse detected.", "code": "token_reuse_detected"},
-                status=status.HTTP_401_UNAUTHORIZED
+            session_uuid = uuid.UUID(session_id_text)
+        except (TypeError, ValueError, AttributeError):
+            return Response(
+                {"detail": "Refresh token is invalid.", "code": "invalid_refresh"},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
-            response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
-            return response
 
-        new_access = AccessToken.for_user(user)
-        new_access['session_started_at'] = session_started_at
-        new_access['role'] = user.role_name or ""
+        now = timezone.now()
+        with transaction.atomic():
+            session = (
+                UserSession.objects.select_for_update()
+                .select_related("user")
+                .filter(session_id=session_uuid)
+                .first()
+            )
+            if session is None:
+                return Response(
+                    {"detail": "Refresh token is invalid.", "code": "invalid_refresh"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
 
-        response = Response({"accessToken": str(new_access)}, status=status.HTTP_200_OK)
-        _set_refresh_cookie(
-            response,
-            str(new_refresh),
-            max_age=None,
-            cookie_name=cookie_name,
-            cookie_path=_get_refresh_cookie_path(cookie_name),
+            if not compare_hash(session.tab_id_hash, hash_tab_id(tab_id)):
+                return Response(
+                    {"detail": "Authentication tab mismatch.", "code": "tab_mismatch"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+
+            if session.revoked_at is not None:
+                return Response(
+                    {"detail": "Session is revoked.", "code": "session_revoked"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            if not session.user.is_active:
+                return Response(
+                    {"detail": "Session is revoked.", "code": "session_revoked"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            if now >= session.absolute_expires_at or now >= session.refresh_expires_at:
+                return Response(
+                    {"detail": "Session has expired.", "code": "session_expired"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+
+            idle_timeout = settings.SESSION_IDLE_TIMEOUT.get(
+                session.user.role_name,
+                timedelta(minutes=30),
+            )
+            if now - session.last_activity_at > idle_timeout:
+                session.revoked_at = now
+                session.revoked_reason = "idle_timeout"
+                session.save(update_fields=["revoked_at", "revoked_reason"])
+                return Response(
+                    {"detail": "Session has expired.", "code": "session_expired"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+
+            token_hash = hash_refresh_token(refresh_token)
+            is_current = compare_hash(session.refresh_token_hash, token_hash)
+            is_previous = bool(session.previous_refresh_token_hash) and compare_hash(
+                session.previous_refresh_token_hash,
+                token_hash,
+            )
+
+            if not is_current and not is_previous:
+                session.revoked_at = now
+                session.revoked_reason = "reuse_detected"
+                session.save(update_fields=["revoked_at", "revoked_reason"])
+                AuditLog.log(
+                    request=request,
+                    action="REFRESH_REUSE_DETECTED",
+                    object_repr=f"Refresh token reuse detected ({session.user.username})",
+                    changes={"session_id": str(session.session_id), "reason": "reuse_detected"},
+                    obj=session.user,
+                    user=session.user,
+                )
+                return Response(
+                    {"detail": "Refresh token reuse detected.", "code": "session_revoked"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+
+            if is_previous:
+                if session.rotated_at is None or (now - session.rotated_at).total_seconds() > settings.SESSION_REFRESH_REUSE_GRACE_SECONDS:
+                    session.revoked_at = now
+                    session.revoked_reason = "reuse_detected"
+                    session.save(update_fields=["revoked_at", "revoked_reason"])
+                    AuditLog.log(
+                        request=request,
+                        action="REFRESH_REUSE_DETECTED",
+                        object_repr=f"Refresh token reuse detected ({session.user.username})",
+                        changes={"session_id": str(session.session_id), "reason": "reuse_detected"},
+                        obj=session.user,
+                        user=session.user,
+                    )
+                    return Response(
+                        {"detail": "Refresh token reuse detected.", "code": "session_revoked"},
+                        status=status.HTTP_401_UNAUTHORIZED,
+                    )
+
+            old_hash = session.refresh_token_hash
+            new_refresh_token = generate_refresh_token(session.session_id)
+            sliding_expiry = min(
+                now + settings.SESSION_REFRESH_SLIDING_LIFETIME,
+                session.absolute_expires_at,
+            )
+            session.previous_refresh_token_hash = old_hash
+            session.refresh_token_hash = hash_refresh_token(new_refresh_token)
+            session.rotated_at = now
+            session.refresh_expires_at = sliding_expiry
+            session.save(update_fields=[
+                "previous_refresh_token_hash",
+                "refresh_token_hash",
+                "rotated_at",
+                "refresh_expires_at",
+            ])
+            access_token = issue_access_token(session.user, session.session_id)
+
+        AuditLog.log(
+            request=request,
+            action="REFRESH",
+            object_repr=f"Session refreshed ({session.user.username})",
+            changes={"session_id": str(session.session_id)},
+            obj=session.user,
+            user=session.user,
         )
+        response = Response({"access": access_token, "accessToken": access_token})
+        set_refresh_cookie(response, new_refresh_token, tab_id)
         return response
 
 
 class LogoutView(APIView):
-
     permission_classes = []
 
     def post(self, request):
-        cookie_name = _get_refresh_cookie_name(request)
-        refresh_token = request.COOKIES.get(cookie_name)
-        user = None
+        tab_id = get_tab_id(request)
+        if tab_id is None:
+            tab_error_response(request)
 
+        session = None
+        refresh_token = request.COOKIES.get(cookie_name(tab_id))
         if refresh_token:
-            try:
-                token = RefreshToken(refresh_token)
-                user_id = token.payload.get('user_id')
-                if user_id:
-                    user = User.objects.filter(id=user_id).first()
-                token.blacklist()
-            except Exception:
-                pass
+            session_id_text = parse_refresh_token(refresh_token)
+            if session_id_text:
+                try:
+                    session_uuid = uuid.UUID(session_id_text)
+                    session = UserSession.objects.filter(session_id=session_uuid).first()
+                except (TypeError, ValueError, AttributeError):
+                    session = None
 
-        if user:
-            AuditLog.log(
-                request=request,
-                action='LOGOUT',
-                object_repr=f"User logged out ({user.username})",
-                changes={'user_id': user.id},
-                obj=user,
-                user=user,
-            )
+        if session is None:
+            authorization = request.META.get("HTTP_AUTHORIZATION", "")
+            if authorization.startswith("Bearer "):
+                raw_token = authorization.split(" ", 1)[1]
+                try:
+                    payload = jwt.decode(
+                        raw_token,
+                        settings.SECRET_KEY,
+                        algorithms=["HS256"],
+                        options={"verify_exp": False},
+                    )
+                    session_id = payload.get("sid")
+                    session = UserSession.objects.filter(session_id=session_id).first()
+                except (jwt.InvalidTokenError, TypeError, ValueError):
+                    session = None
+
+        if session is not None:
+            now = timezone.now()
+            if session.revoked_at is None:
+                session.revoked_at = now
+                session.revoked_reason = "logout"
+                session.save(update_fields=["revoked_at", "revoked_reason"])
+                AuditLog.log(
+                    request=request,
+                    action="LOGOUT",
+                    object_repr=f"User logged out ({session.user.username})",
+                    changes={"session_id": str(session.session_id), "reason": "logout"},
+                    obj=session.user,
+                    user=session.user,
+                )
 
         response = Response({"detail": "Logged out."}, status=status.HTTP_200_OK)
-        response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
+        delete_refresh_cookie(response, tab_id)
         return response
 
 
 class LogoutAllView(APIView):
-
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user = request.user
+        tab_id = get_tab_id(request)
+        if tab_id is None:
+            tab_error_response(request)
 
-        tokens = OutstandingToken.objects.filter(user=user, blacklistedtoken__isnull=True)
-        count = tokens.count()
-
-        for token in tokens:
-            BlacklistedToken.objects.get_or_create(token=token)
+        now = timezone.now()
+        sessions = UserSession.objects.filter(user=request.user, revoked_at__isnull=True)
+        count = sessions.count()
+        sessions.update(revoked_at=now, revoked_reason="logout_all")
 
         AuditLog.log(
             request=request,
-            action='LOGOUT',
-            object_repr=f"User logged out from all sessions ({user.username})",
-            changes={'user_id': user.id, 'sessions_logged_out': count},
-            obj=user,
-            user=user,
+            action="LOGOUT_ALL",
+            object_repr=f"User logged out from all sessions ({request.user.username})",
+            changes={"reason": "logout_all", "sessions_logged_out": count},
+            obj=request.user,
+            user=request.user,
         )
 
         response = Response(
-            {'detail': f'All {count} sessions logged out successfully'},
-            status=status.HTTP_200_OK
+            {"detail": f"All {count} sessions logged out successfully"},
+            status=status.HTTP_200_OK,
         )
-        cookie_name = _get_refresh_cookie_name(request)
-        response.delete_cookie(cookie_name, path=_get_refresh_cookie_path(cookie_name))
+        delete_refresh_cookie(response, tab_id)
         return response

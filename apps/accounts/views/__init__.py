@@ -1,3 +1,3 @@
-from .auth import LoginView, ValidateTokenView ,LogoutView, CookieTokenRefreshView, LogoutAllView
+from .auth import LoginView, MeView, LogoutView, CookieTokenRefreshView, LogoutAllView
 from .user import UserViewSet
 from .role import RoleViewSet
