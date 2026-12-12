@@ -9,7 +9,6 @@ Endpoint summary:
   PATCH  /api/department-queue/{id}/documents/{doc_id}/ Verify / reject a document
   POST   /api/department-queue/{id}/forward/            Forward to next workflow step
   POST   /api/department-queue/{id}/return/             Return to student for correction
-  POST   /api/department-queue/{id}/reject/             Reject the request
   POST   /api/department-queue/{id}/complete/           Advance from completion to issuance
   POST   /api/department-queue/{id}/issue/              Issue the completed request
   GET    /api/department-queue/{id}/history/            Chronological workflow history
@@ -38,6 +37,10 @@ from apps.documents.models import Document
 from apps.payments.services import PaymentFlowError
 from apps.requests.models import Request
 from apps.services.models import ServiceDocument
+from apps.services.document_validation import (
+    are_documents_verified,
+    validate_request_document_requirements,
+)
 from apps.workflow.constants import (
     AllowedActions,
     RequestStatuses,
@@ -78,11 +81,6 @@ _TRANSITION_RULES = {
         RequestStatuses.VERIFIED,
         RequestStatuses.PROCESSING,
     },
-    AllowedActions.REJECT:   {
-        RequestStatuses.SUBMITTED,
-        RequestStatuses.VERIFIED,
-        RequestStatuses.PROCESSING,
-    },
     AllowedActions.COMPLETE: {RequestStatuses.PROCESSING},
     AllowedActions.ISSUE: {RequestStatuses.COMPLETED},
 }
@@ -90,27 +88,7 @@ _TRANSITION_RULES = {
 
 def _documents_verified(request_obj):
     """Return whether all required and all uploaded documents are verified."""
-    mandatory_ids = set(
-        ServiceDocument.objects.filter(
-            service_id=request_obj.service_id,
-            is_mandatory=True,
-        ).values_list('id', flat=True)
-    )
-    documents = list(
-        Document.objects.filter(request_id=request_obj).values(
-            'service_document_id_id',
-            'verification_status',
-        )
-    )
-    uploaded_mandatory_ids = {
-        document['service_document_id_id']
-        for document in documents
-        if document['service_document_id_id'] in mandatory_ids
-    }
-    return (
-        mandatory_ids.issubset(uploaded_mandatory_ids)
-        and all(document['verification_status'] == 'VERIFIED' for document in documents)
-    )
+    return are_documents_verified(request_obj)
 
 
 def _status_for_step(step, documents_verified):
@@ -326,6 +304,30 @@ class DeptQueueViewSet(GenericViewSet):
             remarks=remarks or '',
         )
 
+    def _apply_return_transition(self, request_obj, remarks):
+        self._assert_step_permission(request_obj, AllowedActions.RETURN)
+        remarks = (remarks or '').strip()
+        if not remarks:
+            raise ValidationError({'remarks': 'Remarks are required when returning a request.'})
+
+        previous_status = request_obj.current_status
+        current_step = request_obj.current_step_id
+        request_obj.current_status = RequestStatuses.RETURNED
+        request_obj.save(update_fields=['current_status', 'updated_at'])
+        history_record = self._record_history(
+            request_obj,
+            current_step,
+            AllowedActions.RETURN,
+            remarks,
+        )
+        send_workflow_notification(
+            request_obj,
+            AllowedActions.RETURN,
+            history_obj=history_record,
+            previous_status=previous_status,
+            remarks=remarks,
+        )
+
     # ------------------------------------------------------------------
     # GET /api/department-queue/
     # ------------------------------------------------------------------
@@ -465,21 +467,25 @@ class DeptQueueViewSet(GenericViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            returns_request = new_status == 'REJECTED' and document.service_document_id.is_mandatory
+
             document.verification_status = new_status
             if new_status == 'REJECTED':
-                document.rejection_remarks = remarks
+                document.rejection_remarks = (remarks or '').strip()
             else:
                 document.rejection_remarks = None
             document.save(update_fields=['verification_status', 'rejection_remarks', 'updated_at'])
 
-            if _documents_verified(request_obj):
+            if returns_request:
+                self._apply_return_transition(request_obj, remarks)
+            elif _documents_verified(request_obj):
                 request_obj.current_status = RequestStatuses.VERIFIED
                 request_obj.save(update_fields=['current_status', 'updated_at'])
             elif request_obj.current_status == RequestStatuses.VERIFIED:
                 request_obj.current_status = RequestStatuses.SUBMITTED
                 request_obj.save(update_fields=['current_status', 'updated_at'])
 
-            if request_obj.current_status != previous_status:
+            if not returns_request and request_obj.current_status != previous_status:
                 history_record = self._record_history(
                     request_obj,
                     request_obj.current_step_id,
@@ -517,38 +523,11 @@ class DeptQueueViewSet(GenericViewSet):
         self._assert_step_permission(request_obj, AllowedActions.FORWARD)
 
         # All required documents must be uploaded, and every uploaded document verified.
-        if not _documents_verified(request_obj):
-            mandatory_doc_ids = set(
-                ServiceDocument.objects
-                .filter(service_id=request_obj.service_id, is_mandatory=True)
-                .values_list('id', flat=True)
-            )
-            documents = list(
-                Document.objects.filter(request_id=request_obj).values(
-                    'service_document_id_id',
-                    'verification_status',
-                    'service_document_id__document_name',
-                )
-            )
-            uploaded_mandatory_ids = {
-                document['service_document_id_id']
-                for document in documents
-                if document['service_document_id_id'] in mandatory_doc_ids
-            }
-            missing_ids = mandatory_doc_ids - uploaded_mandatory_ids
-            unverified_names = list(
-                ServiceDocument.objects.filter(id__in=missing_ids).values_list(
-                    'document_name', flat=True
-                )
-            )
-            unverified_names.extend(
-                document['service_document_id__document_name']
-                for document in documents
-                if document['verification_status'] != 'VERIFIED'
-            )
+        val_result = validate_request_document_requirements(request_obj)
+        if not val_result['is_forwarding_valid']:
             raise ValidationError({
                 'detail': 'All required and uploaded documents must be verified before forwarding.',
-                'unverified_documents': unverified_names,
+                'unverified_documents': val_result['unverified_documents'],
             })
 
         # Find the next workflow step
@@ -603,69 +582,13 @@ class DeptQueueViewSet(GenericViewSet):
     def return_request(self, request, pk=None):
         """Return the request to the student for correction. Remarks are required."""
         request_obj = self._get_request_or_403(pk)
-        self._assert_step_permission(request_obj, AllowedActions.RETURN)
-
         serializer = WorkflowActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        remarks = (serializer.validated_data.get('remarks') or '').strip()
-
-        if not remarks:
-            raise ValidationError({'remarks': 'Remarks are required when returning a request.'})
-
-        current_step = request_obj.current_step_id
+        remarks = serializer.validated_data.get('remarks')
 
         with transaction.atomic():
-            previous_status = request_obj.current_status
-            request_obj.current_status = RequestStatuses.RETURNED
-            # Keep current_step_id so when student resubmits it lands in the right step
-            request_obj.save(update_fields=['current_status', 'updated_at'])
-            history_record = self._record_history(request_obj, current_step, AllowedActions.RETURN, remarks)
-            send_workflow_notification(
-                request_obj,
-                AllowedActions.RETURN,
-                history_obj=history_record,
-                previous_status=previous_status,
-                remarks=remarks,
-            )
-
-        return Response(
-            DeptQueueDetailSerializer(request_obj).data,
-            status=status.HTTP_200_OK,
-        )
-
-    # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
-    # POST /api/department-queue/{id}/reject/
-    # ------------------------------------------------------------------
-
-    @action(detail=True, methods=['post'], url_path='reject')
-    def reject(self, request, pk=None):
-        """Reject the request from an authorized workflow step. Remarks required."""
-        request_obj = self._get_request_or_403(pk)
-        self._assert_step_permission(request_obj, AllowedActions.REJECT)
-
-        serializer = WorkflowActionSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        remarks = (serializer.validated_data.get('remarks') or '').strip()
-
-        if not remarks:
-            raise ValidationError({'remarks': 'Remarks are required when rejecting a request.'})
-
-        current_step = request_obj.current_step_id
-
-        with transaction.atomic():
-            previous_status = request_obj.current_status
-            request_obj.current_status = RequestStatuses.REJECTED
-            request_obj.completed_at = timezone.now()
-            request_obj.save(update_fields=['current_status', 'completed_at', 'updated_at'])
-            history_record = self._record_history(request_obj, current_step, AllowedActions.REJECT, remarks)
-            send_workflow_notification(
-                request_obj,
-                AllowedActions.REJECT,
-                history_obj=history_record,
-                previous_status=previous_status,
-                remarks=remarks,
-            )
+            request_obj = Request.objects.select_for_update().get(pk=request_obj.pk)
+            self._apply_return_transition(request_obj, remarks)
 
         return Response(
             DeptQueueDetailSerializer(request_obj).data,

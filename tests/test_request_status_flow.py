@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -8,7 +10,7 @@ from apps.departments.models import AcademicDepartment, ServiceDepartment
 from apps.requests.models import Request
 from apps.services.models import Service, ServiceDocument
 from apps.students.models import Student
-from apps.workflow.models import WorkflowStep
+from apps.workflow.models import WorkflowHistory, WorkflowStep
 
 
 class RequestStatusFlowTestCase(TestCase):
@@ -25,6 +27,7 @@ class RequestStatusFlowTestCase(TestCase):
             role_id=staff_role,
             service_department_id=department,
         )
+        self.staff = staff
         academic_department = AcademicDepartment.objects.create(
             code="STATUS-TEST",
             stream="Aided",
@@ -169,3 +172,80 @@ class RequestStatusFlowTestCase(TestCase):
         )
         self.assertEqual(student_stats.status_code, 200)
         self.assertEqual(student_stats.data["PROCESSING"], 1)
+
+    @patch("apps.department_queue.views.send_workflow_notification")
+    def test_rejecting_mandatory_document_returns_request_for_revision(
+        self,
+        send_workflow_notification,
+    ):
+        remarks = "Upload a clearer copy of the certificate."
+        original_step_id = self.request.current_step_id_id
+        response = self.client.patch(
+            f"/api/department-queue/{self.request.id}/documents/{self.documents[0].id}/",
+            {
+                "verification_status": "REJECTED",
+                "rejection_remarks": remarks,
+            },
+            format="json",
+            HTTP_HOST="localhost",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.request.refresh_from_db()
+        self.documents[0].refresh_from_db()
+        self.assertEqual(self.request.current_status, "RETURNED")
+        self.assertEqual(self.request.current_step_id_id, original_step_id)
+        self.assertEqual(self.documents[0].verification_status, "REJECTED")
+
+        return_history = WorkflowHistory.objects.get(
+            request_id=self.request,
+            action="RETURN",
+        )
+        self.assertEqual(return_history.remarks, remarks)
+        self.assertEqual(return_history.action_by_user_id, self.staff)
+        send_workflow_notification.assert_called_once()
+        self.assertEqual(send_workflow_notification.call_args.args[1], "RETURN")
+        self.assertEqual(send_workflow_notification.call_args.kwargs["remarks"], remarks)
+
+        history_response = self.client.get(
+            f"/api/department-queue/{self.request.id}/history/",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(history_response.status_code, 200)
+        self.assertTrue(
+            any(item["action"] == "RETURN" for item in history_response.data["history"])
+        )
+
+    def test_rejecting_optional_document_does_not_return_request(self):
+        optional_document_type = ServiceDocument.objects.create(
+            service_id=self.request.service_id,
+            document_name="Optional Supporting Document",
+            is_mandatory=False,
+        )
+        optional_document = Document.objects.create(
+            request_id=self.request,
+            service_document_id=optional_document_type,
+            file_path="status-test/optional-document.pdf",
+            file_hash="b" * 64,
+            verification_status="PENDING",
+        )
+
+        response = self.client.patch(
+            f"/api/department-queue/{self.request.id}/documents/{optional_document.id}/",
+            {
+                "verification_status": "REJECTED",
+                "rejection_remarks": "This optional document is unclear.",
+            },
+            format="json",
+            HTTP_HOST="localhost",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.request.refresh_from_db()
+        self.assertEqual(self.request.current_status, "SUBMITTED")
+        self.assertFalse(
+            WorkflowHistory.objects.filter(
+                request_id=self.request,
+                action="RETURN",
+            ).exists()
+        )

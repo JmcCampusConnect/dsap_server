@@ -30,10 +30,9 @@ NON_DRAFT_STATUSES = (
     RequestStatuses.PROCESSING,
     RequestStatuses.COMPLETED,
     RequestStatuses.ISSUED,
-    RequestStatuses.REJECTED,
     RequestStatuses.RETURNED,
 )
-TERMINAL_STATUSES = (RequestStatuses.ISSUED, RequestStatuses.REJECTED)
+TERMINAL_STATUSES = (RequestStatuses.ISSUED,)
 PENDING_STATUSES = (
     RequestStatuses.SUBMITTED,
     RequestStatuses.VERIFIED,
@@ -65,7 +64,7 @@ class DashboardView(APIView):
     Draft requests are excluded. Department admin counts include the current
     department's admin/staff workflow steps; staff counts include only steps
     routed to SERVICE_DEPT_STAFF. Open means any in-scope status except
-    ISSUED and REJECTED. SLA uses submitted_at plus the service's elapsed
+    ISSUED. SLA uses submitted_at plus the service's elapsed
     24-hour SLA days. Monthly completion uses completed_at in the current local
     calendar month; revenue is successful payments paid in that month.
     """

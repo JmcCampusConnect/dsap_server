@@ -29,7 +29,6 @@ DEFAULT_WORKFLOW_STEPS = [
         "allowed_actions": [
             AllowedActions.FORWARD if HAS_MODELS else "FORWARD",
             AllowedActions.RETURN if HAS_MODELS else "RETURN",
-            AllowedActions.REJECT if HAS_MODELS else "REJECT",
         ],
     },
     {
@@ -39,7 +38,6 @@ DEFAULT_WORKFLOW_STEPS = [
         "responsible_role": "SERVICE_DEPT_STAFF",
         "allowed_actions": [
             AllowedActions.FORWARD if HAS_MODELS else "FORWARD",
-            AllowedActions.REJECT if HAS_MODELS else "REJECT",
         ],
     },
     {

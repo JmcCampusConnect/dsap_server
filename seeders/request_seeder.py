@@ -82,11 +82,6 @@ def run() -> dict[str, Any]:
         channel="EMAIL",
         defaults={"template_body": "Your request {request_number} has been returned for corrections."}
     )
-    template_rejected, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_REJECTED",
-        channel="EMAIL",
-        defaults={"template_body": "Your request {request_number} could not be processed."}
-    )
 
     requests_config = [
         # 1. SUBMITTED with documents awaiting verification
@@ -254,34 +249,6 @@ def run() -> dict[str, Any]:
                 ("Draft Created", "Started draft application for CIA Reappear", create_dt(2026, 9, 3, 7, 20), student_66.user_id, None),
             ],
             "notifications": [],
-        },
-        # 7. REJECTED
-        {
-            "request_number": "REQ-2026-0007",
-            "student": student_66,
-            "service_code": "COE-001",
-            "status": "REJECTED",
-            "step_order": 1,
-            "submitted_at": create_dt(2026, 8, 15, 11, 0),
-            "completed_at": create_dt(2026, 8, 18, 15, 0),
-            "field_values": {
-                "Semester": "Semester 2",
-                "Academic Year / Batch": "2024-2026",
-                "Number of Courses for CIA Reappear": "1",
-                "Course 1 - Course Code": "MCA204",
-                "Course 1 - Course Title": "Advanced Database Systems",
-                "Course 1 - Name of the Course Teacher": "Prof. M. A. Basheer",
-                "Reason for CIA Reappear": "Missed assessment due to personal travel",
-            },
-            "documents": [],
-            "history": [
-                ("Request Submitted", "Application submitted for CIA reappear exam", create_dt(2026, 8, 15, 11, 0), student_66.user_id, 1),
-                ("Rejected", "Attendance criteria not met for CIA reappear eligibility under exam regulations.", create_dt(2026, 8, 18, 15, 0), coe_staff or student_66.user_id, 1),
-            ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 8, 15, 11, 1)),
-                (template_rejected, create_dt(2026, 8, 18, 15, 1)),
-            ],
         },
     ]
 
