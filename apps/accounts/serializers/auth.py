@@ -1,39 +1,39 @@
-from rest_framework import serializers
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework.exceptions import AuthenticationFailed
 from django.contrib.auth.hashers import check_password
-from ..role_constants import get_accessible_menus
+from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
+
 from ..models import User
 
 
-class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+class LoginSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField(write_only=True)
+    tab_id = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
-        username = attrs.get('username')
-        password = attrs.get('password')
+        username = attrs.get("username")
+        password = attrs.get("password")
 
         try:
-            user = User.objects.select_related('role_id', 'service_department_id').get(username=username)
+            user = User.objects.select_related(
+                "role_id", "service_department_id"
+            ).get(username=username)
         except User.DoesNotExist:
-            raise AuthenticationFailed('User not found!')
+            raise AuthenticationFailed(
+                "Invalid username or password.", code="invalid_credentials"
+            )
 
-        if not user.is_active:
-            raise AuthenticationFailed('Account is deactivated!')
-
-        if not check_password(password, user.password_hash):
-            raise AuthenticationFailed('Incorrect password!')
+        if not user.is_active or not check_password(password, user.password_hash):
+            raise AuthenticationFailed(
+                "Invalid username or password.", code="invalid_credentials"
+            )
 
         self.user = user
+        return attrs
 
-        role_name = user.role_name or ""
-        data = {
-            "username": user.username,
-            "role": role_name,
-            "role_id": user.role_id.id if user.role_id else None,
-            "service_department_id": getattr(user.service_department_id, 'id', None) if user.service_department_id else None,
-            "menus": get_accessible_menus(role_name) if role_name else [],
-        }
-        return data
+
+class RefreshSerializer(serializers.Serializer):
+    refresh_token = serializers.CharField()
 
 
 class MeSerializer(serializers.Serializer):
@@ -53,7 +53,7 @@ class MeSerializer(serializers.Serializer):
     department = serializers.CharField(allow_null=True, allow_blank=True)
     menus = serializers.ListField(child=serializers.CharField())
     capabilities = serializers.ListField(child=serializers.CharField())
-    session_started_at = serializers.IntegerField(allow_null=True)
+    session_id = serializers.UUIDField(allow_null=True)
     department_name = serializers.CharField(allow_null=True, allow_blank=True)
     degree = serializers.CharField(allow_null=True, allow_blank=True)
     branch = serializers.CharField(allow_null=True, allow_blank=True)

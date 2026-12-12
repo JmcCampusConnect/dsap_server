@@ -1,6 +1,7 @@
 from .auth import (
-    CustomTokenObtainPairSerializer,
+    LoginSerializer,
     MeSerializer,
+    RefreshSerializer,
     ResetPasswordSerializer,
 )
 

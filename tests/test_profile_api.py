@@ -9,9 +9,9 @@ from datetime import date
 
 from django.test import TestCase
 from rest_framework.test import APIClient
-from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import Role, User
+from apps.accounts.services import create_session
 from apps.audit.models import AuditLog
 from apps.departments.models import AcademicDepartment, ServiceDepartment
 from apps.students.models import Student
@@ -64,8 +64,8 @@ class ProfileAPITestBase(TestCase):
         )
 
     def auth(self, user):
-        token = AccessToken.for_user(user)
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        _session, access_token, _refresh = create_session(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
 
 
 # ---------------------------------------------------------------------

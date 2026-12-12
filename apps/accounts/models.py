@@ -1,6 +1,7 @@
 import uuid
 
 from django.db import models
+from django.utils import timezone
 
 
 class Role(models.Model):
@@ -55,35 +56,35 @@ class User(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    
+
     USERNAME_FIELD = 'username'
     REQUIRED_FIELDS = ['email']
-    
+
     @property
     def is_authenticated(self):
         return True
-    
+
     @property
     def is_anonymous(self):
         return False
-    
+
     # --- RBAC helpers (NEW) ---
     @property
     def role_name(self) -> str | None:
         return getattr(self.role_id, 'name', None) if self.role_id else None
-    
+
     @property
     def service_department(self):
         return self.service_department_id
-    
+
     def has_role(self, role_name: str) -> bool:
         return self.role_name == role_name
-    
+
     def has_any_role(self, roles: list[str]) -> bool:
         return self.role_name in roles
-    
+
     def is_system_admin(self) -> bool:
-        from.role_constants import Roles
+        from .role_constants import Roles
         return self.has_role(Roles.SYSTEM_ADMIN)
 
     class Meta:
@@ -96,46 +97,42 @@ class User(models.Model):
 class UserSession(models.Model):
     id = models.BigAutoField(primary_key=True)
     session_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    user = models.ForeignKey(
+    # Field is named ``user_id`` per spec, so ``session.user_id`` is the User
+    # object and ``session.user_id_id`` is the integer FK value.
+    user_id = models.ForeignKey(
         "accounts.User",
         db_column="user_id",
         on_delete=models.CASCADE,
         related_name="sessions",
     )
-    tab_id_hash = models.CharField(max_length=64, db_index=True)
+    tab_id_hash = models.CharField(max_length=64)
     refresh_token_hash = models.CharField(max_length=64, unique=True)
     previous_refresh_token_hash = models.CharField(max_length=64, blank=True, default="")
-    rotated_at = models.DateTimeField(null=True, blank=True)
     refresh_expires_at = models.DateTimeField()
     absolute_expires_at = models.DateTimeField()
-    last_activity_at = models.DateTimeField()
     revoked_at = models.DateTimeField(null=True, blank=True)
-    revoked_reason = models.CharField(max_length=32, blank=True, default="")
-    ip_address = models.GenericIPAddressField(null=True, blank=True)
-    user_agent = models.CharField(max_length=255, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "user_session"
         indexes = [
-            models.Index(fields=["user", "revoked_at"]),
+            models.Index(fields=["user_id", "revoked_at"]),
             models.Index(fields=["previous_refresh_token_hash"]),
             models.Index(fields=["absolute_expires_at"]),
         ]
 
-    def active(self):
-        return self.revoked_at is None
+    def active(self, now=None):
+        now = now or timezone.now()
+        return (
+            self.revoked_at is None
+            and now < self.refresh_expires_at
+            and now < self.absolute_expires_at
+        )
 
     def status(self, now=None):
-        from django.utils import timezone
-
         now = now or timezone.now()
         if self.revoked_at is not None:
             return "revoked"
         if now >= self.absolute_expires_at or now >= self.refresh_expires_at:
             return "expired"
-        idle_timeout = getattr(self, "_idle_timeout", None)
-        if idle_timeout is not None and now - self.last_activity_at > idle_timeout:
-            return "idle_expired"
         return "active"
-    

@@ -1,19 +1,32 @@
-import re
+"""DRF authentication for per-tab sessions.
+
+Validates the Bearer access token (signature + expiry), requires its
+``session_id`` claim to reference a live ``UserSession`` row, and rejects
+revoked/expired sessions or inactive users. The returned ``request.auth``
+is a :class:`SessionAuth` exposing ``session_id``, ``session`` and
+``payload``.
+"""
+
 import uuid
-from datetime import timedelta
 
 import jwt
 from django.conf import settings
-from django.db import transaction
 from django.utils import timezone
 from rest_framework import exceptions
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import InvalidToken as JWTInvalidToken
 
 from apps.accounts.models import UserSession
-from apps.accounts.services import compare_hash, hash_tab_id
 
 
-class SessionJWTAuthentication(JWTAuthentication):
+class SessionAuth:
+    def __init__(self, payload, session):
+        self.payload = payload
+        self.session = session
+        self.session_id = str(session.session_id)
+
+
+class PerTabSessionAuthentication(JWTAuthentication):
     def authenticate_header(self, request):
         return "Bearer"
 
@@ -28,7 +41,9 @@ class SessionJWTAuthentication(JWTAuthentication):
 
         try:
             validated_token = self.get_validated_token(raw_token)
-        except Exception as exc:
+        except JWTInvalidToken as exc:
+            # Distinguish an expired (but well-signed) token so clients can
+            # refresh instead of treating it as a hard failure.
             try:
                 payload = jwt.decode(
                     raw_token,
@@ -46,64 +61,35 @@ class SessionJWTAuthentication(JWTAuthentication):
                 raise
             except Exception:
                 pass
-            raise exc
+            raise exceptions.AuthenticationFailed(str(exc), code="invalid_token")
 
         try:
-            session_uuid = uuid.UUID(str(validated_token.get("sid")))
+            session_uuid = uuid.UUID(str(validated_token.get("session_id")))
         except (TypeError, ValueError, AttributeError):
-            raise exceptions.AuthenticationFailed("Session is missing.", code="session_revoked")
-
-        tab_id = request.headers.get("X-Auth-Tab-ID")
-        if not tab_id or not re.fullmatch(r"[0-9a-f]{32}", tab_id):
             raise exceptions.AuthenticationFailed(
-                "Authentication tab identifier is required.",
-                code="tab_id_required",
+                "Session is missing.", code="session_revoked"
             )
 
-        now = timezone.now()
         session = (
-            UserSession.objects.select_related("user")
+            UserSession.objects.select_related("user_id")
             .filter(session_id=session_uuid)
             .first()
         )
-        if session is None:
-            raise exceptions.AuthenticationFailed("Session is revoked.", code="session_revoked")
+        if session is None or session.revoked_at is not None:
+            raise exceptions.AuthenticationFailed(
+                "Session is revoked.", code="session_revoked"
+            )
 
-        if session.revoked_at is not None:
-            raise exceptions.AuthenticationFailed("Session is revoked.", code="session_revoked")
-        if not session.user.is_active:
-            raise exceptions.AuthenticationFailed("Session is revoked.", code="session_revoked")
+        user = session.user_id
+        if not user.is_active:
+            raise exceptions.AuthenticationFailed(
+                "Session is revoked.", code="session_revoked"
+            )
+
+        now = timezone.now()
         if now >= session.absolute_expires_at or now >= session.refresh_expires_at:
-            raise exceptions.AuthenticationFailed("Session has expired.", code="session_expired")
-
-        if not compare_hash(session.tab_id_hash, hash_tab_id(tab_id)):
             raise exceptions.AuthenticationFailed(
-                "Authentication tab mismatch.",
-                code="tab_mismatch",
+                "Session has expired.", code="session_expired"
             )
 
-        idle_timeout = settings.SESSION_IDLE_TIMEOUT.get(
-            session.user.role_name,
-            timedelta(minutes=30),
-        )
-        if now - session.last_activity_at > idle_timeout:
-            session.revoked_at = now
-            session.revoked_reason = "idle_timeout"
-            session.save(update_fields=["revoked_at", "revoked_reason"])
-            raise exceptions.AuthenticationFailed(
-                "Session has expired.",
-                code="session_expired",
-            )
-
-        view_name = getattr(getattr(request, "resolver_match", None), "view_name", "")
-        if view_name in {"auth-me", "auth-logout-all", "auth:me", "auth:logout-all"}:
-            return (session.user, validated_token)
-
-        interval = timedelta(seconds=settings.SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS)
-        with transaction.atomic():
-            UserSession.objects.filter(
-                pk=session.pk,
-                last_activity_at__lt=now - interval,
-            ).update(last_activity_at=now)
-
-        return (session.user, validated_token)
+        return (user, SessionAuth(dict(validated_token.payload), session))

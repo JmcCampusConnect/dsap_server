@@ -32,7 +32,6 @@ INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
     'rest_framework_simplejwt',
-    'rest_framework_simplejwt.token_blacklist',
     'common',
     'apps.accounts',
     'apps.audit',
@@ -125,23 +124,11 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # ----------------------------------------------------------------------
-# JWT & Cookie lifetimes (aligned with specification)
+# Per-tab session lifetimes
 # ----------------------------------------------------------------------
-JWT_ACCESS_TOKEN_LIFETIME_MIN = int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MIN', '15'))   # 15 min
-JWT_REFRESH_TOKEN_LIFETIME_DAYS = int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '7'))  # 7 days
-REFRESH_COOKIE_PERSISTENT_AGE = 60 * 60 * 24 * JWT_REFRESH_TOKEN_LIFETIME_DAYS
-
-ACCESS_TOKEN_LIFETIME = timedelta(minutes=int(os.environ.get('ACCESS_TOKEN_LIFETIME_MINUTES', '15')))
-SESSION_REFRESH_SLIDING_LIFETIME = timedelta(days=int(os.environ.get('SESSION_REFRESH_SLIDING_LIFETIME_DAYS', '7')))
-SESSION_ABSOLUTE_LIFETIME = timedelta(hours=int(os.environ.get('SESSION_ABSOLUTE_LIFETIME_HOURS', '24')))
-SESSION_IDLE_TIMEOUT = {
-    'SYSTEM_ADMIN': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_ADMIN_MINUTES', '15'))),
-    'SERVICE_DEPT_ADMIN': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_ADMIN_MINUTES', '15'))),
-    'SERVICE_DEPT_STAFF': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_STAFF_MINUTES', '30'))),
-    'STUDENT': timedelta(minutes=int(os.environ.get('SESSION_IDLE_TIMEOUT_STAFF_MINUTES', '30'))),
-}
-SESSION_REFRESH_REUSE_GRACE_SECONDS = int(os.environ.get('SESSION_REFRESH_REUSE_GRACE_SECONDS', '10'))
-SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS = int(os.environ.get('SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS', '60'))
+PER_TAB_ACCESS_TOKEN_MINUTES = int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MIN') or '15')
+PER_TAB_REFRESH_TOKEN_DAYS = int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS') or '7')
+PER_TAB_ABSOLUTE_SESSION_DAYS = int(os.environ.get('SESSION_ABSOLUTE_LIFETIME_DAYS') or '7')
 
 # ----------------------------------------------------------------------
 # Django REST Framework
@@ -149,7 +136,7 @@ SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS = int(os.environ.get('SESSION_ACTIVITY_
 REST_FRAMEWORK = {
     'EXCEPTION_HANDLER': 'common.exceptions.drf_exception_handler_with_codes',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'apps.accounts.authentication.SessionJWTAuthentication',
+        'apps.accounts.authentication.PerTabSessionAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.AllowAny',
@@ -175,10 +162,7 @@ REST_FRAMEWORK = {
 # SimpleJWT Configuration
 # ----------------------------------------------------------------------
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=JWT_ACCESS_TOKEN_LIFETIME_MIN),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=JWT_REFRESH_TOKEN_LIFETIME_DAYS),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=PER_TAB_ACCESS_TOKEN_MINUTES),
     'ALGORITHM': 'HS256',
     "SIGNING_KEY": SECRET_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
@@ -187,7 +171,6 @@ SIMPLE_JWT = {
     'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
     'TOKEN_TYPE_CLAIM': 'token_type',
     'JTI_CLAIM': 'jti',
-    'REFRESH_TOKEN_CLASS': 'apps.accounts.tokens.CustomRefreshToken',
 }
 
 # ----------------------------------------------------------------------
@@ -202,8 +185,8 @@ else:
         for origin in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',')
         if origin.strip()
     ]
-CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = (*default_headers, 'x-auth-tab-id')
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOW_HEADERS = default_headers
 
 # ----------------------------------------------------------------------
 # CSRF Cookie Hardening (defense‑in‑depth)
