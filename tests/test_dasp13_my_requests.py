@@ -12,6 +12,43 @@ class MyRequestsEndpointTestCase(TestCase):
         from seeders.runner import SEEDERS, run_seeder
         for s in SEEDERS:
             run_seeder(s)
+        # No seeder creates student 24MCA057, request REQ-2026-0099, or a
+        # seventh (REJECTED) request for 24MCA066 that this suite expects;
+        # create those fixtures here so it runs on a fresh test database.
+        run_seeder("request_seeder")
+        from django.contrib.auth.hashers import make_password
+
+        from apps.services.models import Service
+        from apps.students.models import Student
+
+        student_66 = Student.objects.get(register_number="24MCA066")
+        user_57, _ = User.objects.get_or_create(
+            username="24MCA057",
+            defaults={
+                "email": "student057@example.com",
+                "password_hash": make_password("jmc"),
+                "role_id": student_66.user_id.role_id,
+                "is_active": True,
+            },
+        )
+        student_57, _ = Student.objects.get_or_create(
+            register_number="24MCA057",
+            defaults={
+                "name": "Second Test Student",
+                "user_id": user_57,
+                "academic_department_id": student_66.academic_department_id,
+                "mobile_number": "9000000000",
+            },
+        )
+        service = Service.objects.get(code="COE-001")
+        Request.objects.get_or_create(
+            request_number="REQ-2026-0099",
+            defaults={"student_id": student_57, "service_id": service, "current_status": "SUBMITTED"},
+        )
+        Request.objects.get_or_create(
+            request_number="REQ-2026-0007",
+            defaults={"student_id": student_66, "service_id": service, "current_status": "REJECTED"},
+        )
 
     def setUp(self):
         self.client = APIClient()
@@ -82,7 +119,7 @@ class MyRequestsEndpointTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("timeline", response.data)
         self.assertIn("history", response.data)
-        self.assertIn("notifications", response.data)
+        self.assertNotIn("notifications", response.data)
         # Verify chronological ordering of action_at in history
         history = response.data["history"]
         timestamps = [h["action_at"] for h in history]

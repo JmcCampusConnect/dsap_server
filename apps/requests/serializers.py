@@ -1,6 +1,5 @@
 from rest_framework import serializers
 from apps.documents.models import Document
-from apps.notifications.models import Notification
 from apps.requests.models import Request, RequestFieldValue
 from apps.workflow.models import WorkflowHistory
 from apps.payments.models import Payment
@@ -145,30 +144,6 @@ class WorkflowHistorySerializer(serializers.ModelSerializer):
         return role.name if role else 'User'
 
 
-class RequestNotificationSerializer(serializers.ModelSerializer):
-    event_code = serializers.CharField(source='template_id.event_code', read_only=True)
-    template_body = serializers.SerializerMethodField()
-    subject = serializers.SerializerMethodField()
-
-    class Meta:
-        model = Notification
-        fields = [
-            'id',
-            'channel',
-            'event_code',
-            'subject',
-            'template_body',
-            'status',
-            'sent_at',
-            'created_at',
-        ]
-
-    def get_template_body(self, obj):
-        return obj.message or obj.template_id.template_body
-
-    def get_subject(self, obj):
-        return obj.subject or obj.template_id.subject
-
 # 3. COMPOSITE SERIALIZERS
 class MyRequestListSerializer(serializers.ModelSerializer):
     service_id = serializers.IntegerField(source='service_id.id', read_only=True)
@@ -237,7 +212,6 @@ class MyRequestDetailSerializer(serializers.ModelSerializer):
     form_data = serializers.SerializerMethodField()
     documents = serializers.SerializerMethodField()
     timeline = serializers.SerializerMethodField()
-    notifications = serializers.SerializerMethodField()
     can_resume_draft = serializers.SerializerMethodField()
     can_resubmit = serializers.SerializerMethodField()
     payment = serializers.SerializerMethodField()
@@ -259,7 +233,6 @@ class MyRequestDetailSerializer(serializers.ModelSerializer):
             'form_data',
             'documents',
             'timeline',
-            'notifications',
             'payment',
             'can_resume_draft',
             'can_resubmit',
@@ -320,10 +293,6 @@ class MyRequestDetailSerializer(serializers.ModelSerializer):
             'action_by_user_id__role_id'
         ).order_by('action_at')
         return WorkflowHistorySerializer(histories, many=True).data
-
-    def get_notifications(self, obj):
-        notifs = Notification.objects.filter(request_id=obj).select_related('template_id').order_by('created_at')
-        return RequestNotificationSerializer(notifs, many=True).data
 
     def get_can_resume_draft(self, obj):
         return obj.current_status == 'DRAFT'

@@ -110,48 +110,120 @@ class RequestStatuses:
     RETURNED = "RETURNED"
 
 
-class NotificationEventCodes:
-    REQ_SUBMITTED = "REQ_SUBMITTED"
-    REQ_UNDER_VERIFICATION = "REQ_UNDER_VERIFICATION"
-    REQ_COMPLETED = "REQ_COMPLETED"
-    REQ_ISSUED = "REQ_ISSUED"
-    REQ_RETURNED = "REQ_RETURNED"
-    REQ_FORWARDED = "REQ_FORWARDED"
-    REQ_STATUS_UPDATED = "REQ_STATUS_UPDATED"
+class NotificationContentKeys:
+    """Content keys selecting the status-message text for one performed action."""
+
+    PAYMENT_PENDING = "PAYMENT_PENDING"
+    PAYMENT_ISSUE = "PAYMENT_ISSUE"
+    SUBMITTED = "SUBMITTED"
+    RESUBMITTED = "RESUBMITTED"
+    DOCUMENT_VERIFIED = "DOCUMENT_VERIFIED"
+    DOCUMENT_REJECTED = "DOCUMENT_REJECTED"
+    RETURNED = "RETURNED"
+    VERIFIED = "VERIFIED"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    ISSUED = "ISSUED"
+
+    LABELS = {
+        PAYMENT_PENDING: "Payment pending",
+        PAYMENT_ISSUE: "Payment issue",
+        SUBMITTED: "Submitted",
+        RESUBMITTED: "Resubmitted",
+        DOCUMENT_VERIFIED: "Document verified",
+        DOCUMENT_REJECTED: "Document rejected",
+        RETURNED: "Returned for correction",
+        VERIFIED: "Verified",
+        PROCESSING: "Processing",
+        COMPLETED: "Completed",
+        ISSUED: "Issued",
+    }
 
     @classmethod
-    def supported(cls):
+    def all(cls):
         return (
-            cls.REQ_SUBMITTED,
-            cls.REQ_UNDER_VERIFICATION,
-            cls.REQ_COMPLETED,
-            cls.REQ_ISSUED,
-            cls.REQ_RETURNED,
-            cls.REQ_STATUS_UPDATED,
+            cls.PAYMENT_PENDING,
+            cls.PAYMENT_ISSUE,
+            cls.SUBMITTED,
+            cls.RESUBMITTED,
+            cls.DOCUMENT_VERIFIED,
+            cls.DOCUMENT_REJECTED,
+            cls.RETURNED,
+            cls.VERIFIED,
+            cls.PROCESSING,
+            cls.COMPLETED,
+            cls.ISSUED,
         )
 
-    # Map action -> event_code for automatic template lookup
-    ACTION_EVENT_MAP = {
-        AllowedActions.FORWARD: "REQ_UNDER_VERIFICATION",
-        AllowedActions.RETURN: "REQ_RETURNED",
-        AllowedActions.COMPLETE: "REQ_COMPLETED",
-        AllowedActions.ISSUE: "REQ_ISSUED",
-    }
+    @classmethod
+    def choices(cls):
+        return [(key, cls.LABELS[key]) for key in cls.all()]
+
+    @classmethod
+    def label_for(cls, key):
+        return cls.LABELS.get(key, key)
 
 
-# Events whose template must always remain active. Deactivation is rejected by the
-# API, and a missing/inactive template at dispatch time produces a FAILED
-# notification record instead of a silent skip.
-#
-# Only the core transactional milestones are mandatory. Non-mandatory events
-# (REQ_UNDER_VERIFICATION, REQ_STATUS_UPDATED) remain deactivatable via the
-# toggle/PATCH endpoints so administrators can opt out of secondary updates.
-MANDATORY_EVENT_CODES = frozenset(
-    {
-        NotificationEventCodes.REQ_SUBMITTED,
-        NotificationEventCodes.REQ_RETURNED,
-        NotificationEventCodes.REQ_REJECTED,
-        NotificationEventCodes.REQ_COMPLETED,
-        NotificationEventCodes.REQ_ISSUED,
-    }
-)
+# Single source for the fallback status text used when a template has no
+# (or an empty) entry for a content key, and for the seeded default template.
+DEFAULT_STATUS_MESSAGES = {
+    NotificationContentKeys.PAYMENT_PENDING: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been submitted on {action_date} and is awaiting payment verification. "
+        "Current status: {new_status}. Please complete the payment and submit the "
+        "challan to the department office. Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.PAYMENT_ISSUE: (
+        "Dear {student_name}, there is an issue with the payment for your request "
+        "{request_number} ({service_name}). Current status: {new_status}. "
+        "Remarks: {remarks} Please contact the department office. "
+        "Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.SUBMITTED: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been submitted successfully on {action_date}. "
+        "Current status: {new_status}. Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.RESUBMITTED: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been resubmitted on {action_date}. Current status: {new_status}. "
+        "Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.DOCUMENT_VERIFIED: (
+        "Dear {student_name}, your document {document_name} for request "
+        "{request_number} ({service_name}) has been verified. "
+        "Current status: {new_status}. Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.DOCUMENT_REJECTED: (
+        "Dear {student_name}, your document {document_name} for request "
+        "{request_number} ({service_name}) requires correction. "
+        "Remarks: {remarks} Current status: {new_status}. "
+        "Please update the document on the student portal: {portal_url}"
+    ),
+    NotificationContentKeys.RETURNED: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been returned for correction. Current status: {new_status}. "
+        "Remarks: {remarks} Please update the details on the student portal: {portal_url}"
+    ),
+    NotificationContentKeys.VERIFIED: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been verified. Status changed from {previous_status} to {new_status} "
+        "on {action_date}. Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.PROCESSING: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "is now being processed. Status changed from {previous_status} to "
+        "{new_status} on {action_date}. Remarks: {remarks} "
+        "Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.COMPLETED: (
+        "Dear {student_name}, your request {request_number} for {service_name} "
+        "has been completed. Current status: {new_status}. "
+        "Your document will be available on the portal: {portal_url}"
+    ),
+    NotificationContentKeys.ISSUED: (
+        "Dear {student_name}, the document for your request {request_number} "
+        "({service_name}) has been issued. Current status: {new_status}. "
+        "View your application: {portal_url}"
+    ),
+}

@@ -18,7 +18,6 @@ from rest_framework.response import Response
 
 from common.pagination import StandardPagination
 from apps.documents.models import Document
-from apps.notifications.models import Notification
 from apps.payments.models import Payment, PaymentStatuses
 from apps.payments.serializers import PaymentDetailSerializer
 from apps.payments.services import submit_request
@@ -35,7 +34,6 @@ from .serializers import (
     MyRequestListSerializer,
     RequestCreateSerializer,
     RequestDocumentSerializer,
-    RequestNotificationSerializer,
     RequestUpdateSerializer,
     WorkflowHistorySerializer,
 )
@@ -141,7 +139,7 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=['get'])
     def timeline(self, request, pk=None):
         """
-        Return workflow history and notifications chronologically for the request.
+        Return workflow history chronologically for the request.
         Strictly isolated to the student's own requests.
         """
         request_obj = self.get_object()
@@ -157,13 +155,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
         )
         history_data = WorkflowHistorySerializer(histories, many=True).data
 
-        notifications = (
-            Notification.objects.filter(request_id=request_obj)
-            .select_related('template_id')
-            .order_by('created_at')
-        )
-        notification_data = RequestNotificationSerializer(notifications, many=True).data
-
         timeline_items = []
         for h in history_data:
             timeline_items.append({
@@ -176,19 +167,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
                 'actor_name': h['actor_name'],
                 'role': h['role'],
                 'timestamp': h['action_at'],
-            })
-
-        for n in notification_data:
-            timeline_items.append({
-                'id': f"notif-{n['id']}",
-                'type': 'NOTIFICATION',
-                'action': f"Notification: {n['event_code']}",
-                'remarks': n['template_body'],
-                'step_name': None,
-                'step_order': None,
-                'actor_name': 'System',
-                'role': 'System',
-                'timestamp': n['sent_at'] or n['created_at'],
             })
 
         timeline_items.sort(key=lambda x: str(x['timestamp'] or ''))
@@ -208,7 +186,6 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
             if request_obj.current_step_id
             else None,
             'history': history_data,
-            'notifications': notification_data,
             'timeline': timeline_items,
         })
 
@@ -510,11 +487,24 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
             locked_request.save(
                 update_fields=['current_status', 'submitted_at', 'updated_at']
             )
-            WorkflowHistory.objects.create(
+            history_entry = WorkflowHistory.objects.create(
                 request_id=locked_request,
                 step_id=step,
                 action_by_user_id=self.request.user,
                 action='SUBMIT',
+                remarks='Application resubmitted after revision.',
+            )
+
+            from apps.department_queue.notification_service import (
+                send_workflow_notification,
+            )
+            from apps.workflow.constants import NotificationContentKeys
+
+            send_workflow_notification(
+                locked_request,
+                NotificationContentKeys.RESUBMITTED,
+                history_obj=history_entry,
+                previous_status=RequestStatuses.RETURNED,
                 remarks='Application resubmitted after revision.',
             )
 

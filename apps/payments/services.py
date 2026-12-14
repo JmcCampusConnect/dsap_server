@@ -1,5 +1,4 @@
 import logging
-from collections import defaultdict
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
@@ -7,9 +6,12 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from apps.audit.models import AuditLog
-from apps.notifications.models import Notification, NotificationTemplate
 from apps.requests.models import Request
-from apps.workflow.constants import RequestStatuses, WorkflowStepKinds
+from apps.workflow.constants import (
+    NotificationContentKeys,
+    RequestStatuses,
+    WorkflowStepKinds,
+)
 from apps.workflow.models import WorkflowHistory, WorkflowStep
 
 from .models import Payment, PaymentStatuses, PaymentVerificationLog
@@ -39,66 +41,6 @@ def _payment_step(request_obj):
             409,
         )
     return step
-
-
-def _notify_student_after_commit(request_id, event_code, extra_context=None):
-    request_obj = (
-        Request.objects.select_related("student_id__user_id")
-        .filter(pk=request_id)
-        .first()
-    )
-    if not request_obj:
-        logger.error(
-            "Payment notification skipped: request %s no longer exists.", request_id
-        )
-        return
-
-    templates = NotificationTemplate.objects.filter(event_code=event_code)
-    if not templates.exists():
-        logger.warning(
-            "Payment notification skipped: no templates for event %s.", event_code
-        )
-        return
-
-    context = defaultdict(
-        str,
-        {
-            "request_number": request_obj.request_number,
-            "amount": str(request_obj.payment.amount),
-            "department_name": request_obj.service_id.service_department_id.name,
-            "rejection_reason": request_obj.payment.rejection_reason,
-            **(extra_context or {}),
-        },
-    )
-    now = timezone.now()
-    notifications = []
-    for template in templates:
-        body = template.template_body.format_map(context)
-        notifications.append(
-            Notification(
-                request_id=request_obj,
-                user_id=request_obj.student_id.user_id,
-                channel=template.channel,
-                template_id=template,
-                subject=template.subject.format_map(context),
-                message=body,
-                status="SENT" if template.channel == "IN_APP" else "QUEUED",
-                sent_at=now if template.channel == "IN_APP" else None,
-            )
-        )
-        if body != template.template_body:
-            logger.debug(
-                "Rendered payment notification %s for request %s.",
-                event_code,
-                request_id,
-            )
-    Notification.objects.bulk_create(notifications)
-
-
-def _schedule_notification(request_id, event_code, extra_context=None):
-    transaction.on_commit(
-        lambda: _notify_student_after_commit(request_id, event_code, extra_context)
-    )
 
 
 def submit_request(request_obj, *, submitted_by, offline_payment_acknowledged=False):
@@ -134,7 +76,7 @@ def submit_request(request_obj, *, submitted_by, offline_payment_acknowledged=Fa
             step = _payment_step(locked_request)
             payment.payment_status = PaymentStatuses.PENDING
             locked_request.current_status = RequestStatuses.PAYMENT_PENDING
-            event_code = "PAYMENT_PENDING"
+            content_key = NotificationContentKeys.PAYMENT_PENDING
         else:
             step = (
                 WorkflowStep.objects.filter(service_id=service)
@@ -151,7 +93,7 @@ def submit_request(request_obj, *, submitted_by, offline_payment_acknowledged=Fa
             payment.payment_status = PaymentStatuses.SUCCESS
             payment.paid_at = now
             locked_request.current_status = RequestStatuses.SUBMITTED
-            event_code = None
+            content_key = NotificationContentKeys.SUBMITTED
 
         locked_request.current_step_id = step
         payment.save()
@@ -171,21 +113,16 @@ def submit_request(request_obj, *, submitted_by, offline_payment_acknowledged=Fa
             remarks="Application submitted.",
         )
 
-        if event_code:
-            _schedule_notification(locked_request.pk, event_code)
+        from apps.department_queue.notification_service import (
+            send_workflow_notification,
+        )
 
-        from apps.notifications.services import schedule_notification_dispatch
-        from apps.workflow.constants import NotificationEventCodes
-
-        schedule_notification_dispatch(
-            event_code=NotificationEventCodes.REQ_SUBMITTED,
-            request_obj=locked_request,
-            event_identifier=f"SUBMIT_{locked_request.id}_{history_entry.id}",
-            extra_context={
-                "previous_status": RequestStatuses.DRAFT,
-                "new_status": locked_request.current_status,
-                "remarks": "Application submitted successfully.",
-            },
+        send_workflow_notification(
+            locked_request,
+            content_key,
+            history_obj=history_entry,
+            previous_status=RequestStatuses.DRAFT,
+            remarks="Application submitted successfully.",
         )
 
     request_obj.refresh_from_db()
@@ -256,6 +193,7 @@ def confirm_payment(payment, staff_user, data):
     with transaction.atomic():
         locked_payment = _locked_payment(payment)
         request_obj = _validate_payment_stage(locked_payment)
+        previous_status = request_obj.current_status
         received_amount = Decimal(data["amount_received"])
         if received_amount != locked_payment.amount:
             raise PaymentFlowError(
@@ -325,20 +263,16 @@ def confirm_payment(payment, staff_user, data):
             changes={"payment_status": {"old": PaymentStatuses.PENDING, "new": PaymentStatuses.SUCCESS}},
             user=staff_user,
         )
-        _schedule_notification(request_obj.pk, "PAYMENT_VERIFIED")
+        from apps.department_queue.notification_service import (
+            send_workflow_notification,
+        )
 
-        from apps.notifications.services import schedule_notification_dispatch
-        from apps.workflow.constants import NotificationEventCodes
-
-        schedule_notification_dispatch(
-            event_code=NotificationEventCodes.REQ_SUBMITTED,
-            request_obj=request_obj,
-            event_identifier=f"WF_{history_entry.id}",
-            extra_context={
-                "previous_status": RequestStatuses.PAYMENT_PENDING,
-                "new_status": RequestStatuses.SUBMITTED,
-                "remarks": values["remarks"] or "Offline payment verified.",
-            },
+        send_workflow_notification(
+            request_obj,
+            NotificationContentKeys.SUBMITTED,
+            history_obj=history_entry,
+            previous_status=previous_status,
+            remarks=values["remarks"] or "Offline payment verified.",
         )
 
     payment.refresh_from_db()
@@ -357,6 +291,7 @@ def reject_payment(payment, staff_user, reason, data=None):
     with transaction.atomic():
         locked_payment = _locked_payment(payment)
         request_obj = _validate_payment_stage(locked_payment)
+        previous_status = request_obj.current_status
         current_step = request_obj.current_step_id
         _create_verification_log(
             payment=locked_payment,
@@ -402,23 +337,16 @@ def reject_payment(payment, staff_user, reason, data=None):
             changes={"payment_status": {"old": PaymentStatuses.PENDING, "new": PaymentStatuses.ISSUE}},
             user=staff_user,
         )
-        _schedule_notification(
-            request_obj.pk,
-            "PAYMENT_REJECTED",
-            {"rejection_reason": reason},
+        from apps.department_queue.notification_service import (
+            send_workflow_notification,
         )
-        from apps.notifications.services import schedule_notification_dispatch
-        from apps.workflow.constants import NotificationEventCodes
 
-        schedule_notification_dispatch(
-            event_code=NotificationEventCodes.REQ_STATUS_UPDATED,
-            request_obj=request_obj,
-            event_identifier=f"WF_{history_entry.id}",
-            extra_context={
-                "previous_status": RequestStatuses.PAYMENT_PENDING,
-                "new_status": request_obj.current_status,
-                "remarks": reason,
-            },
+        send_workflow_notification(
+            request_obj,
+            NotificationContentKeys.PAYMENT_ISSUE,
+            history_obj=history_entry,
+            previous_status=previous_status,
+            remarks=reason,
         )
 
     payment.refresh_from_db()

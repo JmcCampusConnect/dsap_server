@@ -6,7 +6,6 @@ from django.db import transaction
 try:
     from apps.accounts.models import User
     from apps.documents.models import Document
-    from apps.notifications.models import Notification, NotificationTemplate
     from apps.payments.models import Payment, PaymentStatuses
     from apps.requests.models import Request, RequestFieldValue
     from apps.services.models import Service, ServiceDocument, ServiceField
@@ -23,11 +22,11 @@ def create_dt(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -
 
 
 def run() -> dict[str, Any]:
-    """Seed comprehensive request, field values, workflow history, documents, and notifications."""
+    """Seed comprehensive request, field values, workflow history, documents."""
     if not HAS_MODELS:
         return {"created": 0, "existing": 0, "skipped": True}
 
-    print("\nSeeding requests, fields, workflow history, documents, and notifications...\n")
+    print("\nSeeding requests, fields, workflow history, documents...\n")
 
     # 1. Fetch required users and students
     student_66 = Student.objects.filter(register_number="24MCA066").first()
@@ -56,33 +55,6 @@ def run() -> dict[str, Any]:
         if step.step_kind == "PAYMENT_VERIFY":
             payment_step_offset[s_code] = 1
 
-    # 4. Ensure notification templates
-    template_submitted, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_SUBMITTED",
-        channel="EMAIL",
-        defaults={"template_body": "Your request {request_number} has been submitted successfully."}
-    )
-    template_verified, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_UNDER_VERIFICATION",
-        channel="EMAIL",
-        defaults={"template_body": "Your request {request_number} is under verification."}
-    )
-    template_issued, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_ISSUED",
-        channel="EMAIL",
-        defaults={"template_body": "Your request {request_number} has been issued."}
-    )
-    template_completed, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_COMPLETED",
-        channel="EMAIL",
-        defaults={"template_body": "Your certificate for {request_number} is ready for collection / download."}
-    )
-    template_returned, _ = NotificationTemplate.objects.get_or_create(
-        event_code="REQ_RETURNED",
-        channel="EMAIL",
-        defaults={"template_body": "Your request {request_number} has been returned for corrections."}
-    )
-
     requests_config = [
         # 1. SUBMITTED with documents awaiting verification
         {
@@ -110,10 +82,6 @@ def run() -> dict[str, Any]:
                 ("Request Submitted", "Request submitted with online fee payment of Rs. 500", create_dt(2026, 8, 28, 10, 15), student_66.user_id, 1),
                 ("Verification Started", "Assigned to COE verification staff for document checks", create_dt(2026, 8, 29, 11, 0), coe_staff or student_66.user_id, 1),
             ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 8, 28, 10, 16)),
-                (template_verified, create_dt(2026, 8, 29, 11, 1)),
-            ],
         },
         # 2. COMPLETED, awaiting document issuance
         {
@@ -137,9 +105,6 @@ def run() -> dict[str, Any]:
                 ("Pass Certificate Prepared", "Pass certificate compiled and verified against master register", create_dt(2026, 8, 22, 16, 30), coe_staff or student_66.user_id, 2),
                 ("Complete", "Request processing completed and moved to document issuance", create_dt(2026, 8, 23, 9, 30), coe_staff or student_66.user_id, 3),
             ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 8, 20, 14, 21)),
-            ],
         },
         # 3. SUBMITTED
         {
@@ -161,9 +126,6 @@ def run() -> dict[str, Any]:
             "documents": [],
             "history": [
                 ("Request Submitted", "Statement of marks consolidation request submitted", create_dt(2026, 9, 1, 8, 45), student_66.user_id, 1),
-            ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 9, 1, 8, 46)),
             ],
         },
         # 4. RETURNED
@@ -189,10 +151,6 @@ def run() -> dict[str, Any]:
             "history": [
                 ("Request Submitted", "Submitted application for name correction", create_dt(2026, 8, 25, 16, 10), student_66.user_id, 1),
                 ("Returned for Corrections", "Uploaded 10th mark statement is blurry. Please upload high-resolution original scan.", create_dt(2026, 8, 27, 10, 0), coe_staff or student_66.user_id, 1),
-            ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 8, 25, 16, 11)),
-                (template_returned, create_dt(2026, 8, 27, 10, 1)),
             ],
         },
         # 5. ISSUED
@@ -221,10 +179,6 @@ def run() -> dict[str, Any]:
                 ("Complete", "Request processing completed before issuing the certificate.", create_dt(2026, 8, 13, 10, 0), coe_staff or student_66.user_id, 3),
                 ("Issue", "Certificate delivered to student at counter. Request closed.", create_dt(2026, 8, 13, 11, 30), coe_staff or student_66.user_id, 4),
             ],
-            "notifications": [
-                (template_submitted, create_dt(2026, 8, 10, 9, 1)),
-                (template_issued, create_dt(2026, 8, 13, 11, 31)),
-            ],
         },
         # 6. DRAFT
         {
@@ -248,7 +202,6 @@ def run() -> dict[str, Any]:
             "history": [
                 ("Draft Created", "Started draft application for CIA Reappear", create_dt(2026, 9, 3, 7, 20), student_66.user_id, None),
             ],
-            "notifications": [],
         },
     ]
 
@@ -273,7 +226,6 @@ def run() -> dict[str, Any]:
             "history": [
                 ("Request Submitted", "Request submitted by Abdul Rasak", create_dt(2026, 9, 2, 10, 0), student_57.user_id, 1),
             ],
-            "notifications": [],
         })
 
     created_count = 0
@@ -356,18 +308,6 @@ def run() -> dict[str, Any]:
                 # auto_now_add override
                 WorkflowHistory.objects.filter(pk=h_entry.pk).update(action_at=action_time)
 
-            # Populate Notification records
-            Notification.objects.filter(request_id=req).delete()
-            for tmpl, sent_time in item["notifications"]:
-                notif = Notification.objects.create(
-                    request_id=req,
-                    user_id=item["student"].user_id,
-                    channel=tmpl.channel,
-                    template_id=tmpl,
-                    status="SENT",
-                    sent_at=sent_time,
-                )
-                Notification.objects.filter(pk=notif.pk).update(created_at=sent_time)
 
             print(f"  Processed request {req.request_number} ({req.current_status}) for {item['student'].register_number}")
 

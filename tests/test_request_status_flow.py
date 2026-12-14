@@ -203,8 +203,10 @@ class RequestStatusFlowTestCase(TestCase):
         )
         self.assertEqual(return_history.remarks, remarks)
         self.assertEqual(return_history.action_by_user_id, self.staff)
+        # Mandatory-document rejection sends exactly one DOCUMENT_REJECTED
+        # email (never an additional RETURNED one).
         send_workflow_notification.assert_called_once()
-        self.assertEqual(send_workflow_notification.call_args.args[1], "RETURN")
+        self.assertEqual(send_workflow_notification.call_args.args[1], "DOCUMENT_REJECTED")
         self.assertEqual(send_workflow_notification.call_args.kwargs["remarks"], remarks)
 
         history_response = self.client.get(

@@ -48,6 +48,16 @@ SUPPORTED_PLACEHOLDERS = {
         "sample": "http://localhost:5173/requests/my/1",
         "required": False,
     },
+    "document_name": {
+        "description": "Name of the document being verified or rejected (blank for other actions)",
+        "sample": "Community Certificate",
+        "required": False,
+    },
+    "status_message": {
+        "description": "Reserved: filled by the system with the rendered status-content text; template_body must contain {status_message}",
+        "sample": "Your request has been submitted successfully.",
+        "required": True,
+    },
 }
 
 

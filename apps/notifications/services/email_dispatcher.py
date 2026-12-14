@@ -1,7 +1,6 @@
 """
 Email Dispatcher Service.
-Sends multipart (HTML + plain text) messages via Django's configured email backend
-and distinguishes backend acceptance from uncertain transport outcomes.
+Sends multipart (HTML + plain text) messages via Django's configured email backend.
 """
 
 import logging
@@ -30,11 +29,10 @@ def send_email(
     text_content: str,
     from_email: str | None = None,
     headers: dict[str, str] | None = None,
-) -> tuple[bool, str, str, bool]:
+) -> tuple[bool, str]:
     """
     Send a multipart HTML + text email using Django's email infrastructure.
-    Returns:
-        (accepted: bool, provider_message_id: str, error_message: str, uncertain: bool)
+    Returns: (accepted: bool, error_message: str)
     """
     sender = from_email or getattr(settings, "DEFAULT_FROM_EMAIL", "no-reply@college.edu")
 
@@ -49,18 +47,16 @@ def send_email(
         if html_content:
             msg.attach_alternative(html_content, "text/html")
 
-        # send() returns the number of successfully delivered messages (0 or 1)
+        # send() returns the number of messages the backend accepted (0 or 1)
         sent_count = msg.send(fail_silently=False)
 
         if sent_count > 0:
-            logger.info("Email accepted by the configured backend.")
-            return True, "", "", False
-        else:
-            err = "Email backend did not accept the message for delivery (returned 0)."
-            logger.error("Email delivery failed: backend returned no accepted messages.")
-            return False, "", err, False
+            return True, ""
+        err = "Email backend did not accept the message for delivery (returned 0)."
+        logger.error("Email delivery failed: backend returned no accepted messages.")
+        return False, err
 
     except Exception as exc:
         err = _safe_error_message(exc)
         logger.error("Exception during email dispatch: %s", err)
-        return False, "", err, True
+        return False, err

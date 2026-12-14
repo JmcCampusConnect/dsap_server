@@ -43,6 +43,7 @@ from apps.services.document_validation import (
 )
 from apps.workflow.constants import (
     AllowedActions,
+    NotificationContentKeys,
     RequestStatuses,
     WorkflowStepKinds,
 )
@@ -304,7 +305,7 @@ class DeptQueueViewSet(GenericViewSet):
             remarks=remarks or '',
         )
 
-    def _apply_return_transition(self, request_obj, remarks):
+    def _apply_return_transition(self, request_obj, remarks, send_return_email=True):
         self._assert_step_permission(request_obj, AllowedActions.RETURN)
         remarks = (remarks or '').strip()
         if not remarks:
@@ -320,13 +321,18 @@ class DeptQueueViewSet(GenericViewSet):
             AllowedActions.RETURN,
             remarks,
         )
-        send_workflow_notification(
-            request_obj,
-            AllowedActions.RETURN,
-            history_obj=history_record,
-            previous_status=previous_status,
-            remarks=remarks,
-        )
+        # Explicit returns send RETURNED here. A mandatory-document rejection
+        # calls this with send_return_email=False and sends DOCUMENT_REJECTED
+        # itself, so exactly one email goes out per action.
+        if send_return_email:
+            send_workflow_notification(
+                request_obj,
+                NotificationContentKeys.RETURNED,
+                history_obj=history_record,
+                previous_status=previous_status,
+                remarks=remarks,
+            )
+        return history_record
 
     # ------------------------------------------------------------------
     # GET /api/department-queue/
@@ -476,8 +482,11 @@ class DeptQueueViewSet(GenericViewSet):
                 document.rejection_remarks = None
             document.save(update_fields=['verification_status', 'rejection_remarks', 'updated_at'])
 
+            history_record = None
             if returns_request:
-                self._apply_return_transition(request_obj, remarks)
+                history_record = self._apply_return_transition(
+                    request_obj, remarks, send_return_email=False
+                )
             elif _documents_verified(request_obj):
                 request_obj.current_status = RequestStatuses.VERIFIED
                 request_obj.save(update_fields=['current_status', 'updated_at'])
@@ -492,18 +501,26 @@ class DeptQueueViewSet(GenericViewSet):
                     'STATUS_UPDATE',
                     remarks or 'Request status changed after document verification.',
                 )
-                from apps.notifications.services import schedule_notification_dispatch
-                from apps.workflow.constants import NotificationEventCodes
 
-                schedule_notification_dispatch(
-                    event_code=NotificationEventCodes.REQ_STATUS_UPDATED,
-                    request_obj=request_obj,
-                    event_identifier=f'WF_{history_record.id}',
-                    extra_context={
-                        'previous_status': previous_status,
-                        'new_status': request_obj.current_status,
-                        'remarks': remarks or 'Request status changed after document verification.',
-                    },
+            # Exactly one email per document action, always — regardless of
+            # whether the request status changed.
+            if new_status == 'REJECTED':
+                send_workflow_notification(
+                    request_obj,
+                    NotificationContentKeys.DOCUMENT_REJECTED,
+                    history_obj=history_record,
+                    previous_status=previous_status,
+                    remarks=document.rejection_remarks or '',
+                    document=document,
+                )
+            else:
+                send_workflow_notification(
+                    request_obj,
+                    NotificationContentKeys.DOCUMENT_VERIFIED,
+                    history_obj=history_record,
+                    previous_status=previous_status,
+                    remarks=remarks or '',
+                    document=document,
                 )
 
         from .serializers import QueueDocumentSerializer
@@ -563,7 +580,7 @@ class DeptQueueViewSet(GenericViewSet):
             history_record = self._record_history(request_obj, current_step, AllowedActions.FORWARD, remarks)
             send_workflow_notification(
                 request_obj,
-                AllowedActions.FORWARD,
+                request_obj.current_status,
                 history_obj=history_record,
                 previous_status=previous_status,
                 remarks=remarks,
@@ -632,7 +649,7 @@ class DeptQueueViewSet(GenericViewSet):
             history_record = self._record_history(request_obj, current_step, AllowedActions.COMPLETE, remarks)
             send_workflow_notification(
                 request_obj,
-                AllowedActions.COMPLETE,
+                NotificationContentKeys.COMPLETED,
                 history_obj=history_record,
                 previous_status=previous_status,
                 remarks=remarks,
@@ -662,7 +679,7 @@ class DeptQueueViewSet(GenericViewSet):
             history_record = self._record_history(request_obj, current_step, AllowedActions.ISSUE, remarks)
             send_workflow_notification(
                 request_obj,
-                AllowedActions.ISSUE,
+                NotificationContentKeys.ISSUED,
                 history_obj=history_record,
                 previous_status=previous_status,
                 remarks=remarks,

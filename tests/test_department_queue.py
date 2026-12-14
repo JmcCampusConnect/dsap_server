@@ -1,25 +1,58 @@
 from uuid import uuid4
 
+from django.core import mail
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
 from apps.documents.models import Document
-from apps.notifications.models import Notification
 from apps.requests.models import Request
 from apps.services.models import Service, ServiceDocument
 from apps.workflow.models import WorkflowHistory, WorkflowStep
 
 
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class DepartmentQueueTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
         from seeders.runner import SEEDERS, run_seeder
         for s in SEEDERS:
             run_seeder(s)
+        # The runner's SEEDERS list omits request_seeder and no seeder creates
+        # the LIB department users this suite expects; add both fixtures here
+        # so the suite runs against a fresh test database.
+        run_seeder("request_seeder")
+        from django.contrib.auth.hashers import make_password
+
+        from apps.accounts.models import Role
+        from apps.departments.models import ServiceDepartment
+
+        lib_dept, _ = ServiceDepartment.objects.get_or_create(
+            code="LIB", defaults={"name": "Library"}
+        )
+        User.objects.get_or_create(
+            username="LIB_ADMIN",
+            defaults={
+                "email": "lib.admin@example.com",
+                "password_hash": make_password("jmc"),
+                "role_id": Role.objects.get(name="SERVICE_DEPT_ADMIN"),
+                "service_department_id": lib_dept,
+                "is_active": True,
+            },
+        )
+        User.objects.get_or_create(
+            username="LIB_STAFF",
+            defaults={
+                "email": "lib.staff@example.com",
+                "password_hash": make_password("jmc"),
+                "role_id": Role.objects.get(name="SERVICE_DEPT_STAFF"),
+                "service_department_id": lib_dept,
+                "is_active": True,
+            },
+        )
 
     def setUp(self):
         self.client = APIClient()
@@ -292,23 +325,31 @@ class DepartmentQueueTestCase(TestCase):
     # 10. Reject fails without remarks
     # ----------------------------------------------------------------------
     def test_10_reject_fails_without_remarks(self):
-        # REQ-2026-0001 (SUBMITTED with documents awaiting verification)
+        # There is no standalone /reject/ endpoint: rejecting a mandatory
+        # document returns the request, which requires remarks. Rejecting a
+        # PENDING mandatory document without remarks must fail with 400.
         req = Request.objects.get(request_number="REQ-2026-0001")
         self.client.force_authenticate(user=self.sysadmin)
+        document = Document.objects.filter(
+            request_id=req,
+            service_document_id__is_mandatory=True,
+            verification_status="PENDING",
+        ).first()
+        self.assertIsNotNone(document)
 
         # Empty string
-        res_empty = self.client.post(
-            f"/api/department-queue/{req.id}/reject/",
-            data={"remarks": ""},
+        res_empty = self.client.patch(
+            f"/api/department-queue/{req.id}/documents/{document.id}/",
+            data={"verification_status": "REJECTED", "rejection_remarks": ""},
             format="json",
             HTTP_HOST="localhost",
         )
         self.assertEqual(res_empty.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Whitespace-only
-        res_whitespace = self.client.post(
-            f"/api/department-queue/{req.id}/reject/",
-            data={"remarks": "   "},
+        res_whitespace = self.client.patch(
+            f"/api/department-queue/{req.id}/documents/{document.id}/",
+            data={"verification_status": "REJECTED", "rejection_remarks": "   "},
             format="json",
             HTTP_HOST="localhost",
         )
@@ -360,23 +401,25 @@ class DepartmentQueueTestCase(TestCase):
     # ----------------------------------------------------------------------
     def test_13_transition_generates_student_notification(self):
         req = Request.objects.get(request_number="REQ-2026-0001")
-        initial_notifs = Notification.objects.filter(request_id=req).count()
+        mail.outbox = []
         self.client.force_authenticate(user=self.coe_staff)
 
-        res = self.client.post(
-            f"/api/department-queue/{req.id}/return/",
-            data={"remarks": "Resubmit with correction"},
-            format="json",
-            HTTP_HOST="localhost",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post(
+                f"/api/department-queue/{req.id}/return/",
+                data={"remarks": "Resubmit with correction"},
+                format="json",
+                HTTP_HOST="localhost",
+            )
         self.assertEqual(res.status_code, status.HTTP_200_OK)
 
-        new_notifs = Notification.objects.filter(request_id=req).count()
-        self.assertGreater(new_notifs, initial_notifs)
-
-        latest_notif = Notification.objects.filter(request_id=req).order_by("-created_at").first()
-        self.assertEqual(latest_notif.template_id.event_code, "REQ_RETURNED")
-        self.assertEqual(latest_notif.user_id, req.student_id.user_id)
+        # RETURNED email (seeded template + DEFAULT_STATUS_MESSAGES fallback)
+        # goes to the applicant student only.
+        self.assertEqual(len(mail.outbox), 1)
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, [req.student_id.user_id.email])
+        self.assertIn("REQ-2026-0001", sent.subject)
+        self.assertIn("Resubmit with correction", sent.body)
 
     # ----------------------------------------------------------------------
     # 14. Document verification updates the correct document

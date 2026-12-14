@@ -6,7 +6,6 @@ serializers (e.g. *WriteSerializer). No model-level writes are done here.
 from rest_framework import serializers
 
 from apps.documents.models import Document
-from apps.notifications.models import Notification
 from apps.requests.models import Request, RequestFieldValue
 from apps.students.models import Student
 from apps.workflow.models import WorkflowHistory, WorkflowStep

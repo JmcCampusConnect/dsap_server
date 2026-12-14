@@ -108,35 +108,3 @@ def resolve_request_recipient(request_obj) -> ResolvedRecipient:
             error_message="Unexpected error resolving the student recipient.",
         )
 
-
-def resolve_test_recipient(recipient_email: str, admin_user=None) -> ResolvedRecipient:
-    """Validate and resolve a test email recipient."""
-    clean_email = (recipient_email or "").strip()
-    if not clean_email:
-        return ResolvedRecipient(
-            user=admin_user,
-            email="",
-            student_name="Test Student",
-            register_number="TEST001",
-            is_valid=False,
-            error_message="Test recipient email cannot be empty.",
-        )
-
-    try:
-        validate_email(clean_email)
-        return ResolvedRecipient(
-            user=admin_user,
-            email=clean_email,
-            student_name="Test Student",
-            register_number="TEST001",
-            is_valid=True,
-        )
-    except ValidationError:
-        return ResolvedRecipient(
-            user=admin_user,
-            email=clean_email,
-            student_name="Test Student",
-            register_number="TEST001",
-            is_valid=False,
-            error_message=f"Invalid email address: '{clean_email}'.",
-        )
