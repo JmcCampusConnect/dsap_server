@@ -16,6 +16,7 @@ from apps.audit.models import AuditLog
 from apps.workflow.constants import (
     DEFAULT_STATUS_MESSAGES,
     NotificationContentKeys,
+    NotificationTemplateNames,
 )
 from common.pagination import StandardPagination
 
@@ -69,6 +70,7 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
         return Response(
             {
                 "content_keys": _content_key_entries(),
+                "template_names": list(NotificationTemplateNames.all()),
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
                 "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
@@ -83,6 +85,7 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
                 "content_keys": _content_key_entries(),
+                "template_names": list(NotificationTemplateNames.all()),
                 "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             },
             status=status.HTTP_200_OK,
@@ -99,12 +102,20 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
                 "name": instance.name,
                 "channel": instance.channel,
                 "subject": instance.subject,
+                "is_active": instance.is_active,
             },
         )
 
     def perform_update(self, serializer):
         old_instance = self.get_object()
-        tracked = ("name", "description", "subject", "template_body", "status_messages")
+        tracked = (
+            "name",
+            "description",
+            "subject",
+            "template_body",
+            "status_messages",
+            "is_active",
+        )
         old_values = {k: getattr(old_instance, k) for k in tracked}
         instance = serializer.save(channel=NotificationChannels.EMAIL)
         diff = {
@@ -126,7 +137,11 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
             action="DELETE",
             obj=instance,
             object_repr=f"NotificationTemplate {instance.name or instance.id}",
-            changes={"name": instance.name, "subject": instance.subject},
+            changes={
+                "name": instance.name,
+                "subject": instance.subject,
+                "is_active": instance.is_active,
+            },
         )
         instance.delete()
 

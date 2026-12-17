@@ -1,10 +1,4 @@
-"""
-Test suite for the redesigned email notification system.
-Covers: renderer safety, template CRUD (no activation concept), latest-template
-selection, fallback status texts, preview with status_key, dispatch via
-django.core.mail.outbox, and every action -> content_key trigger mapping.
-No per-send records are stored anymore; assertions use django.core.mail.outbox.
-"""
+"""Tests for name-routed notification templates and email delivery."""
 
 from decimal import Decimal
 
@@ -41,10 +35,12 @@ from apps.workflow.constants import (
     DEFAULT_STATUS_MESSAGES,
     AllowedActions,
     NotificationContentKeys,
+    NotificationTemplateNames,
     RequestStatuses,
     WorkflowStepKinds,
 )
 from apps.workflow.models import WorkflowStep
+from seeders.notification_template_seeder import run as seed_notification_templates
 
 LAYOUT = "<p>Dear {student_name},</p><div>{status_message}</div><p>{request_number}</p>"
 
@@ -146,7 +142,7 @@ class EmailNotificationTests(TestCase):
         )
 
         self.template = NotificationTemplate.objects.create(
-            name="Main Template",
+            name=NotificationTemplateNames.STUDENT_SUBMISSION,
             description="Main",
             channel="EMAIL",
             subject="Update for {request_number}: {new_status}",
@@ -156,6 +152,7 @@ class EmailNotificationTests(TestCase):
                 NotificationContentKeys.PAYMENT_PENDING: "CUSTOM payment pending for {request_number}.",
             },
         )
+        seed_notification_templates()
 
         self.client_admin = APIClient()
         self.client_admin.force_authenticate(user=self.admin_user)
@@ -267,37 +264,46 @@ class EmailNotificationTests(TestCase):
         )
 
     def test_create_list_retrieve_update_delete_and_audit(self):
+        NotificationTemplate.objects.filter(
+            name__in=[
+                NotificationTemplateNames.PAYMENT_VERIFICATION,
+                NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
+            ]
+        ).delete()
         payload = {
-            "name": "Second Template",
+            "name": NotificationTemplateNames.PAYMENT_VERIFICATION,
             "description": "Created via API",
             "subject": "API {request_number}",
             "template_body": LAYOUT,
             "status_messages": {NotificationContentKeys.ISSUED: "Issued custom {request_number}"},
-            "channel": "IN_APP",  # forced to EMAIL server-side
+            "channel": "EMAIL",
+            "is_active": False,
         }
         created = self.client_admin.post("/api/notifications/templates/", payload, format="json")
         self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
         self.assertEqual(created.data["channel"], "EMAIL")
+        self.assertFalse(created.data["is_active"])
 
-        # Unlimited templates: a second create also succeeds.
-        payload2 = dict(payload, name="Third Template")
+        payload2 = dict(payload, name=NotificationTemplateNames.PAYMENT_RECORD_ISSUE)
         created2 = self.client_admin.post("/api/notifications/templates/", payload2, format="json")
         self.assertEqual(created2.status_code, status.HTTP_201_CREATED)
+        duplicate = self.client_admin.post("/api/notifications/templates/", payload, format="json")
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
 
         listing = self.client_admin.get("/api/notifications/templates/")
         self.assertEqual(listing.status_code, 200)
-        self.assertGreaterEqual(listing.data["count"], 3)
+        self.assertGreaterEqual(listing.data["count"], len(NotificationTemplateNames.all()))
 
         detail = self.client_admin.get(f"/api/notifications/templates/{created.data['id']}/")
         self.assertEqual(detail.status_code, 200)
 
         updated = self.client_admin.patch(
             f"/api/notifications/templates/{created.data['id']}/",
-            {"name": "Renamed Template"},
+            {"description": "Updated description"},
             format="json",
         )
         self.assertEqual(updated.status_code, 200)
-        self.assertEqual(updated.data["name"], "Renamed Template")
+        self.assertEqual(updated.data["description"], "Updated description")
 
         deleted = self.client_admin.delete(f"/api/notifications/templates/{created.data['id']}/")
         self.assertEqual(deleted.status_code, status.HTTP_204_NO_CONTENT)
@@ -342,6 +348,7 @@ class EmailNotificationTests(TestCase):
         keys = {entry["key"] for entry in resp.data["content_keys"]}
         self.assertEqual(keys, set(NotificationContentKeys.all()))
         self.assertTrue(all(entry["label"] for entry in resp.data["content_keys"]))
+        self.assertEqual(resp.data["template_names"], list(NotificationTemplateNames.all()))
 
         resp = self.client_admin.get("/api/notifications/templates/placeholders/")
         self.assertEqual(resp.status_code, 200)
@@ -378,18 +385,21 @@ class EmailNotificationTests(TestCase):
         self.assertTrue(dispatch_notification(request_obj, NotificationContentKeys.COMPLETED))
         self.assert_one_email("has been completed")
 
-    def test_dispatch_uses_latest_created_template(self):
-        newer = NotificationTemplate.objects.create(
+    def test_dispatch_selects_template_by_canonical_name_not_creation_order(self):
+        unrelated = NotificationTemplate.objects.create(
             name="Newest",
             channel="EMAIL",
             subject="NEWEST SUBJECT {request_number}",
             template_body=LAYOUT,
             status_messages={},
         )
-        self.assertEqual(get_workflow_template().id, newer.id)
+        self.assertNotEqual(
+            get_workflow_template(NotificationContentKeys.SUBMITTED).id,
+            unrelated.id,
+        )
         request_obj = self.make_request("REQ-DISPATCH-3", RequestStatuses.SUBMITTED, self.verification_step)
         self.assertTrue(dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED))
-        self.assertEqual(mail.outbox[0].subject, "NEWEST SUBJECT REQ-DISPATCH-3")
+        self.assertEqual(mail.outbox[0].subject, "Update for REQ-DISPATCH-3: SUBMITTED")
 
     def test_no_template_logs_and_skips_without_raising(self):
         NotificationTemplate.objects.all().delete()
@@ -398,6 +408,54 @@ class EmailNotificationTests(TestCase):
             result = dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED)
         self.assertFalse(result)
         self.assertEqual(len(mail.outbox), 0)
+
+    def test_inactive_named_template_is_not_dispatched(self):
+        self.template.is_active = False
+        self.template.save(update_fields=["is_active"])
+        request_obj = self.make_request(
+            "REQ-INACTIVE", RequestStatuses.SUBMITTED, self.verification_step
+        )
+        with self.assertLogs("apps.notifications.services.event_dispatcher", level="ERROR"):
+            result = dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED)
+        self.assertFalse(result)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_content_keys_select_templates_by_unique_name(self):
+        submission_template = get_workflow_template(NotificationContentKeys.PAYMENT_PENDING)
+        self.assertEqual(submission_template.name, NotificationTemplateNames.STUDENT_SUBMISSION)
+        self.assertEqual(
+            submission_template.id,
+            get_workflow_template(NotificationContentKeys.SUBMITTED).id,
+        )
+        workflow_template = get_workflow_template(NotificationContentKeys.DOCUMENT_VERIFIED)
+        self.assertEqual(workflow_template.name, NotificationTemplateNames.WORKFLOW)
+        for key in (
+            NotificationContentKeys.VERIFIED,
+            NotificationContentKeys.PROCESSING,
+            NotificationContentKeys.COMPLETED,
+            NotificationContentKeys.ISSUED,
+        ):
+            self.assertEqual(workflow_template.id, get_workflow_template(key).id)
+
+    def test_named_seeder_creates_missing_templates_idempotently(self):
+        NotificationTemplate.objects.all().delete()
+        first_run = seed_notification_templates()
+        second_run = seed_notification_templates()
+        self.assertEqual(first_run["created"], len(NotificationTemplateNames.all()))
+        self.assertEqual(second_run["created"], 0)
+        self.assertEqual(
+            set(NotificationTemplate.objects.values_list("name", flat=True)),
+            set(NotificationTemplateNames.all()),
+        )
+
+    def test_named_seeder_preserves_existing_custom_template(self):
+        body = self.template.template_body
+        subject = self.template.subject
+        result = seed_notification_templates()
+        self.template.refresh_from_db()
+        self.assertEqual(result["created"], 0)
+        self.assertEqual(self.template.template_body, body)
+        self.assertEqual(self.template.subject, subject)
 
     def test_dispatch_student_without_email_fails_cleanly(self):
         self.student_user.email = ""
@@ -438,7 +496,7 @@ class EmailNotificationTests(TestCase):
         )
         return request_obj, payment
 
-    def test_confirm_payment_sends_exactly_one_submitted(self):
+    def test_confirm_payment_sends_payment_verification_template(self):
         _request_obj, payment = self._payment_stage_request("REQ-CONFIRM")
         with self.captureOnCommitCallbacks(execute=True):
             confirm_payment(
@@ -450,7 +508,8 @@ class EmailNotificationTests(TestCase):
                     "remarks": "Verified",
                 },
             )
-        self.assert_one_email("CUSTOM submitted text for REQ-CONFIRM.")
+        message = self.assert_one_email("Payment verified", "REQ-CONFIRM")
+        self.assertEqual(message.subject, "Payment verified - REQ-CONFIRM")
 
     def test_reject_payment_sends_payment_issue_with_reason(self):
         _request_obj, payment = self._payment_stage_request("REQ-REJECTPAY")

@@ -1,7 +1,7 @@
 """
 Event Dispatcher Service.
-Sends exactly one email per performed action using the most recently
-created EMAIL template. No database writes: outcomes are logged only.
+Sends at most one email per performed action using the active EMAIL
+template with the canonical name for that content key.
 """
 
 import logging
@@ -14,7 +14,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.notifications.models import NotificationChannels, NotificationTemplate
-from apps.workflow.constants import DEFAULT_STATUS_MESSAGES, NotificationContentKeys
+from apps.workflow.constants import (
+    CONTENT_KEY_TEMPLATE_NAMES,
+    DEFAULT_STATUS_MESSAGES,
+    NotificationContentKeys,
+)
 
 from .email_dispatcher import send_email
 from .recipient_resolver import ResolvedRecipient, resolve_request_recipient
@@ -23,17 +27,21 @@ from .template_renderer import render_email, validate_status_messages
 logger = logging.getLogger(__name__)
 
 
-def get_workflow_template():
-    """Return the most recently created EMAIL template, or None.
+def get_workflow_template(content_key: str):
+    """Return the active EMAIL template whose unique name matches a content key.
 
     This is the single place defining template selection; change the rule
     here to change which template is sent.
     """
-    return (
-        NotificationTemplate.objects.filter(channel=NotificationChannels.EMAIL)
-        .order_by("-id")
-        .first()
-    )
+    template_name = CONTENT_KEY_TEMPLATE_NAMES.get(content_key)
+    if template_name is None:
+        return None
+
+    return NotificationTemplate.objects.filter(
+        channel=NotificationChannels.EMAIL,
+        name=template_name,
+        is_active=True,
+    ).first()
 
 
 def _document_name(document) -> str:
@@ -122,12 +130,13 @@ def dispatch_notification(
             )
             return False
 
-        template = get_workflow_template()
+        template = get_workflow_template(content_key)
         if template is None:
             logger.error(
-                "Email skipped: no EMAIL template exists request_number=%s content_key=%s",
+                "Email skipped: no active EMAIL template exists request_number=%s content_key=%s template_name=%s",
                 request_number,
                 content_key,
+                CONTENT_KEY_TEMPLATE_NAMES.get(content_key),
             )
             return False
 

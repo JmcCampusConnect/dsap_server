@@ -114,6 +114,7 @@ class NotificationContentKeys:
     """Content keys selecting the status-message text for one performed action."""
 
     PAYMENT_PENDING = "PAYMENT_PENDING"
+    PAYMENT_VERIFIED = "PAYMENT_VERIFIED"
     PAYMENT_ISSUE = "PAYMENT_ISSUE"
     SUBMITTED = "SUBMITTED"
     RESUBMITTED = "RESUBMITTED"
@@ -127,6 +128,7 @@ class NotificationContentKeys:
 
     LABELS = {
         PAYMENT_PENDING: "Payment pending",
+        PAYMENT_VERIFIED: "Payment verified",
         PAYMENT_ISSUE: "Payment issue",
         SUBMITTED: "Submitted",
         RESUBMITTED: "Resubmitted",
@@ -143,6 +145,7 @@ class NotificationContentKeys:
     def all(cls):
         return (
             cls.PAYMENT_PENDING,
+            cls.PAYMENT_VERIFIED,
             cls.PAYMENT_ISSUE,
             cls.SUBMITTED,
             cls.RESUBMITTED,
@@ -164,6 +167,46 @@ class NotificationContentKeys:
         return cls.LABELS.get(key, key)
 
 
+class NotificationTemplateNames:
+    """Canonical unique template names used to route notification content keys."""
+
+    STUDENT_SUBMISSION = "Student Submission / Payment Pending"
+    PAYMENT_VERIFICATION = "Payment Verification"
+    PAYMENT_RECORD_ISSUE = "Payment Record Issue"
+    DOCUMENT_REJECTION = "Document Rejection"
+    STUDENT_RESUBMISSION = "Student Correction and Resubmission"
+    DEPARTMENT_FORM_RETURN = "Department Form Return"
+    WORKFLOW = "Workflow Notifications"
+
+    @classmethod
+    def all(cls):
+        return (
+            cls.STUDENT_SUBMISSION,
+            cls.PAYMENT_VERIFICATION,
+            cls.PAYMENT_RECORD_ISSUE,
+            cls.DOCUMENT_REJECTION,
+            cls.STUDENT_RESUBMISSION,
+            cls.DEPARTMENT_FORM_RETURN,
+            cls.WORKFLOW,
+        )
+
+
+CONTENT_KEY_TEMPLATE_NAMES = {
+    NotificationContentKeys.PAYMENT_PENDING: NotificationTemplateNames.STUDENT_SUBMISSION,
+    NotificationContentKeys.SUBMITTED: NotificationTemplateNames.STUDENT_SUBMISSION,
+    NotificationContentKeys.PAYMENT_VERIFIED: NotificationTemplateNames.PAYMENT_VERIFICATION,
+    NotificationContentKeys.PAYMENT_ISSUE: NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
+    NotificationContentKeys.DOCUMENT_REJECTED: NotificationTemplateNames.DOCUMENT_REJECTION,
+    NotificationContentKeys.RESUBMITTED: NotificationTemplateNames.STUDENT_RESUBMISSION,
+    NotificationContentKeys.RETURNED: NotificationTemplateNames.DEPARTMENT_FORM_RETURN,
+    NotificationContentKeys.DOCUMENT_VERIFIED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.VERIFIED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.PROCESSING: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.COMPLETED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.ISSUED: NotificationTemplateNames.WORKFLOW,
+}
+
+
 # Single source for the fallback status text used when a template has no
 # (or an empty) entry for a content key, and for the seeded default template.
 DEFAULT_STATUS_MESSAGES = {
@@ -172,6 +215,11 @@ DEFAULT_STATUS_MESSAGES = {
         "has been submitted on {action_date} and is awaiting payment verification. "
         "Current status: {new_status}. Please complete the payment and submit the "
         "challan to the department office. Track your request: {portal_url}"
+    ),
+    NotificationContentKeys.PAYMENT_VERIFIED: (
+        "Dear {student_name}, payment for your request {request_number} "
+        "({service_name}) has been verified on {action_date}. "
+        "Current status: {new_status}. Track your request: {portal_url}"
     ),
     NotificationContentKeys.PAYMENT_ISSUE: (
         "Dear {student_name}, there is an issue with the payment for your request "

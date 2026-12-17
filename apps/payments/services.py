@@ -269,7 +269,7 @@ def confirm_payment(payment, staff_user, data):
 
         send_workflow_notification(
             request_obj,
-            NotificationContentKeys.SUBMITTED,
+            NotificationContentKeys.PAYMENT_VERIFIED,
             history_obj=history_entry,
             previous_status=previous_status,
             remarks=values["remarks"] or "Offline payment verified.",

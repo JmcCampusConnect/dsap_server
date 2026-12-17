@@ -5,7 +5,7 @@ Serializers for Notification Templates.
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from apps.workflow.constants import NotificationContentKeys
+from apps.workflow.constants import NotificationContentKeys, NotificationTemplateNames
 
 from .models import NotificationTemplate
 from .services import (
@@ -36,6 +36,7 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
             "subject",
             "template_body",
             "status_messages",
+            "is_active",
             "created_at",
             "updated_at",
         ]
@@ -43,6 +44,15 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
 
     def validate_subject(self, value):
         validate_subject(value)
+        return value
+
+    def validate_name(self, value):
+        if value not in NotificationTemplateNames.all() and (
+            self.instance is None or value != self.instance.name
+        ):
+            raise serializers.ValidationError(
+                "Choose one of the supported unique notification template names."
+            )
         return value
 
     def validate_template_body(self, value):
