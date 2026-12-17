@@ -3,7 +3,7 @@ from django.db import models
 
 class NotificationChannels(models.TextChoices):
     EMAIL = "EMAIL", "Email"
-    IN_APP = "IN_APP", "In-App"
+    SMS = "SMS", "SMS"
 
 
 class NotificationTemplate(models.Model):
