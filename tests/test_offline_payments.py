@@ -499,13 +499,13 @@ class OfflinePaymentFlowTestCase(TestCase):
 
         updated = self.client.patch(
             f"/api/service-departments/{self.department.pk}/",
-            {"name": "Updated Payment Department", "status": False},
+            {"name": "Updated Payment Department", "is_active": False},
             format="json",
             HTTP_HOST="localhost",
         )
         self.assertEqual(updated.status_code, 200)
         self.assertEqual(updated.data["name"], "Updated Payment Department")
-        self.assertIs(updated.data["status"], True)
+        self.assertIs(updated.data["is_active"], True)
         self.assertNotIn("office_address", updated.data)
 
         forbidden = self.client.patch(
@@ -527,16 +527,16 @@ class OfflinePaymentFlowTestCase(TestCase):
 
         created = self.client.post(
             "/api/service-departments/",
-            {"code": "BOOL-TEST", "name": "Boolean Status Department", "status": False},
+            {"code": "BOOL-TEST", "name": "Boolean Status Department", "is_active": False},
             format="json",
             HTTP_HOST="localhost",
         )
         self.assertEqual(created.status_code, 201)
-        self.assertIs(created.data["status"], False)
+        self.assertIs(created.data["is_active"], False)
         self.assertNotIn("office_address", created.data)
 
         filtered = self.client.get(
-            "/api/service-departments/?status=false",
+            "/api/service-departments/?is_active=false",
             HTTP_HOST="localhost",
         )
         self.assertEqual(filtered.status_code, 200)
@@ -546,7 +546,7 @@ class OfflinePaymentFlowTestCase(TestCase):
         )
         invalid = self.client.post(
             "/api/service-departments/",
-            {"code": "BOOL-INVALID", "name": "Invalid Status", "status": "active"},
+            {"code": "BOOL-INVALID", "name": "Invalid Status", "is_active": "active"},
             format="json",
             HTTP_HOST="localhost",
         )

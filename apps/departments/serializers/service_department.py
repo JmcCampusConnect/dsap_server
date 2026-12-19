@@ -10,7 +10,7 @@ class ServiceDepartmentSerializer(serializers.ModelSerializer):
             "id",
             "code",
             "name",
-            "status",
+            "is_active",
         ]
         read_only_fields = ["id"]
 

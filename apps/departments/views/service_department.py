@@ -25,7 +25,7 @@ from common.pagination import StandardPagination
 class ServiceDepartmentViewSet(viewsets.ModelViewSet):
     serializer_class = ServiceDepartmentSerializer
     pagination_class = StandardPagination
-    ordering_fields = ["code", "name", "status", "updated_at"]
+    ordering_fields = ["code", "name", "is_active", "updated_at"]
     ordering = ["code", "id"]
 
     def get_queryset(self):
@@ -45,7 +45,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             normalized_search = search.lower()
             if normalized_search in {"active", "true", "inactive", "false"}:
                 search_filter |= Q(
-                    status=normalized_search in {"active", "true"}
+                    is_active=normalized_search in {"active", "true"}
                 )
             qs = qs.filter(search_filter)
 
@@ -57,8 +57,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         if name:
             qs = qs.filter(name=name)
 
-        status_param = self.request.query_params.get("status", "").strip().lower()
-        if status_param:
+        is_active_param = self.request.query_params.get("is_active", "").strip().lower()
+        if is_active_param:
             status_values = {
                 "true": True,
                 "1": True,
@@ -67,8 +67,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                 "0": False,
                 "inactive": False,
             }
-            if status_param in status_values:
-                qs = qs.filter(status=status_values[status_param])
+            if is_active_param in status_values:
+                qs = qs.filter(is_active=status_values[is_active_param])
             else:
                 qs = qs.none()
 
@@ -110,22 +110,22 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         new_data = self.get_serializer(updated_instance).data
 
         changes = {}
-        status_changed = False
-        old_status = old_data.get('status')
-        new_status = new_data.get('status')
+        is_active_changed = False
+        old_is_active = old_data.get('is_active')
+        new_is_active = new_data.get('is_active')
         
         for key, new_value in new_data.items():
             old_value = old_data.get(key)
             if old_value != new_value:
                 changes[key] = {"old": old_value, "new": new_value}
-                if key == 'status':
-                    status_changed = True
+                if key == 'is_active':
+                    is_active_changed = True
 
         # Log as ACTIVATE or DEACTIVATE if only status is changing
-        if status_changed and len(changes) == 1:
-            if old_status is True and new_status is False:
+        if is_active_changed and len(changes) == 1:
+            if old_is_active is True and new_is_active is False:
                 action = "DEACTIVATE"
-            elif old_status is False and new_status is True:
+            elif old_is_active is False and new_is_active is True:
                 action = "ACTIVATE"
             else:
                 action = "UPDATE"
@@ -145,8 +145,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         snapshot = self.get_serializer(department).data
         object_id = department.pk
 
-        department.status = False
-        department.save(update_fields=["status", "updated_at"])
+        department.is_active = False
+        department.save(update_fields=["is_active", "updated_at"])
 
         AuditLog.log(
             request=request,
@@ -202,14 +202,14 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         ws = wb.active
         ws.title = "Service Departments"
 
-        headers = ["Code", "Name", "Status"]
+        headers = ["Code", "Name", "Is Active"]
         ws.append(headers)
 
         for department in qs:
             ws.append([
                 department.code,
                 department.name,
-                str(department.status).lower(),
+                str(department.is_active).lower(),
             ])
 
         response = HttpResponse(
@@ -253,7 +253,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             return Response({"error": "File is empty or contains only headers"}, status=status.HTTP_400_BAD_REQUEST)
 
         headers = [str(h).strip() for h in rows[0] if h is not None]
-        expected_headers = ["Code", "Name", "Status"]
+        expected_headers = ["Code", "Name", "Is Active"]
 
         if len(headers) < len(expected_headers) or headers[:len(expected_headers)] != expected_headers:
             return Response(
@@ -272,7 +272,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
 
             code = str(row[0]).strip().upper() if row[0] is not None else ""
             name = str(row[1]).strip() if row[1] is not None else ""
-            status_value = (
+            is_active_value = (
                 str(row[2]).strip().lower()
                 if len(row) > 2 and row[2] is not None
                 else "true"
@@ -303,8 +303,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             elif len(name) > 150:
                 row_errors.append("Department Name exceeds the maximum allowed length.")
 
-            if status_value not in status_values:
-                row_errors.append("Status must be true or false.")
+            if is_active_value not in status_values:
+                row_errors.append("Is Active must be true or false.")
 
             if row_errors:
                 errors.append({"row": row_idx, "errors": row_errors})
@@ -313,7 +313,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                     ServiceDepartment(
                         code=code,
                         name=name,
-                        status=status_values.get(status_value, True),
+                        is_active=status_values.get(is_active_value, True),
                     )
                 )
 
