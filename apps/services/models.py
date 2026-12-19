@@ -89,6 +89,7 @@ class ServiceDocument(models.Model):
         blank=True,
         help_text="Group key for 'Any One Required' documents (e.g. 'identity_proof')."
     )
+    group_name = models.CharField(max_length=150, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -117,6 +118,7 @@ class ServiceDocument(models.Model):
                 self.is_mandatory = False
         else:
             self.group_key = None
+            self.group_name = None
 
     def save(self, *args, **kwargs):
         self.clean()

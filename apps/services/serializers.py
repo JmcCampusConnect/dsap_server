@@ -406,6 +406,7 @@ class ServiceDocumentSerializer(serializers.ModelSerializer):
             "document_name",
             "is_mandatory",
             "group_key",
+            "group_name",
             "created_at",
             "updated_at",
         ]
@@ -428,11 +429,19 @@ class ServiceDocumentSerializer(serializers.ModelSerializer):
             )
         return val
 
+    def validate_group_name(self, value):
+        if value is None:
+            return None
+        val = str(value).strip()
+        return val or None
+
     def validate(self, data):
         data = super().validate(data)
         group_key = data.get("group_key")
         if group_key:
             data["is_mandatory"] = False
+        else:
+            data["group_name"] = None
         return data
 
 class WorkflowStepSerializer(serializers.ModelSerializer):
