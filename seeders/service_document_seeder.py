@@ -45,11 +45,15 @@ SERVICE_DOCUMENTS = {
     "COE-005": [
         {
             "document_name": "Copy of 10th Mark Statement (Proof of Name/DOB)",
-            "is_mandatory": True,
+            "is_mandatory": False,
+            "group_key": "proof_of_qualification",
+            "group_name": "Proof of Qualification",
         },
         {
             "document_name": "Copy of 12th Mark Statement",
             "is_mandatory": False,
+            "group_key": "proof_of_qualification",
+            "group_name": "Proof of Qualification",
         },
     ],
 }
@@ -82,6 +86,8 @@ def run() -> dict[str, Any]:
                     service_id=service,
                     document_name=doc_info["document_name"],
                     is_mandatory=doc_info["is_mandatory"],
+                    group_key=doc_info.get("group_key"),
+                    group_name=doc_info.get("group_name"),
                 )
                 total_created += 1
 
