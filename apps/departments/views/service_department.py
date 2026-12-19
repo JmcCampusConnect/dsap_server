@@ -12,7 +12,6 @@ import openpyxl
 
 from apps.departments.models import ServiceDepartment
 from apps.departments.serializers import ServiceDepartmentSerializer
-from apps.accounts.models import User
 from apps.accounts.permissions import (
     CanManageServiceDepartment,
     IsSystemAdmin,
@@ -42,8 +41,6 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             search_filter = (
                 Q(code__icontains=search)
                 | Q(name__icontains=search)
-                | Q(hod_user_id__username__icontains=search)
-                | Q(hod_user_id__email__icontains=search)
             )
             normalized_search = search.lower()
             if normalized_search in {"active", "true", "inactive", "false"}:
@@ -74,10 +71,6 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(status=status_values[status_param])
             else:
                 qs = qs.none()
-
-        hod_user_id = self.request.query_params.get("hod_user_id", "").strip()
-        if hod_user_id:
-            qs = qs.filter(hod_user_id=hod_user_id)
 
         # Apply role-based filtering
         if user.is_system_admin():
@@ -192,30 +185,9 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             base_qs.exclude(name="").values_list("name", flat=True).distinct().order_by("name")
         )
 
-        # HOD options: id + display label from related user
-        hod_entries = (
-            base_qs.exclude(hod_user_id=None)
-            .select_related("hod_user_id")
-            .values(
-                "hod_user_id__id",
-                "hod_user_id__username",
-                "hod_user_id__email",
-            )
-            .distinct()
-            .order_by("hod_user_id__username")
-        )
-        hod_options = [
-            {
-                "value": str(entry["hod_user_id__id"]),
-                "label": entry["hod_user_id__username"] or entry["hod_user_id__email"] or str(entry["hod_user_id__id"]),
-            }
-            for entry in hod_entries
-        ]
-
         return Response({
             "codes": [{"value": c, "label": c} for c in codes],
             "names": [{"value": n, "label": n} for n in names],
-            "hods": hod_options,
             "statuses": [
                 {"value": "true", "label": "Active"},
                 {"value": "false", "label": "Inactive"},
@@ -224,21 +196,19 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="export")
     def export_excel(self, request):
-        qs = self.get_queryset().select_related("hod_user_id")
+        qs = self.get_queryset()
 
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Service Departments"
 
-        headers = ["Code", "Name", "HOD Username", "Status"]
+        headers = ["Code", "Name", "Status"]
         ws.append(headers)
 
         for department in qs:
-            hod_username = department.hod_user_id.username if department.hod_user_id else ""
             ws.append([
                 department.code,
                 department.name,
-                hod_username,
                 str(department.status).lower(),
             ])
 
@@ -283,7 +253,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             return Response({"error": "File is empty or contains only headers"}, status=status.HTTP_400_BAD_REQUEST)
 
         headers = [str(h).strip() for h in rows[0] if h is not None]
-        expected_headers = ["Code", "Name", "HOD Username", "Status"]
+        expected_headers = ["Code", "Name", "Status"]
 
         if len(headers) < len(expected_headers) or headers[:len(expected_headers)] != expected_headers:
             return Response(
@@ -302,10 +272,9 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
 
             code = str(row[0]).strip().upper() if row[0] is not None else ""
             name = str(row[1]).strip() if row[1] is not None else ""
-            hod_username = str(row[2]).strip() if len(row) > 2 and row[2] is not None else ""
             status_value = (
-                str(row[3]).strip().lower()
-                if len(row) > 3 and row[3] is not None
+                str(row[2]).strip().lower()
+                if len(row) > 2 and row[2] is not None
                 else "true"
             )
             status_values = {
@@ -337,17 +306,6 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             if status_value not in status_values:
                 row_errors.append("Status must be true or false.")
 
-            hod_user_obj = None
-            if hod_username:
-                try:
-                    user = User.objects.get(username=hod_username)
-                    if user.role_id.name != "SERVICE_DEPT_ADMIN":
-                        row_errors.append(f"User '{hod_username}' is not a Service Department Admin.")
-                    else:
-                        hod_user_obj = user
-                except User.DoesNotExist:
-                    row_errors.append(f"HOD username '{hod_username}' does not exist.")
-
             if row_errors:
                 errors.append({"row": row_idx, "errors": row_errors})
             else:
@@ -355,7 +313,6 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                     ServiceDepartment(
                         code=code,
                         name=name,
-                        hod_user_id=hod_user_obj,
                         status=status_values.get(status_value, True),
                     )
                 )
