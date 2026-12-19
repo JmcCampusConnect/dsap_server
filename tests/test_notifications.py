@@ -142,10 +142,10 @@ class EmailNotificationTests(TestCase):
         )
 
         self.template = NotificationTemplate.objects.create(
-            name=NotificationTemplateNames.WORKFLOW,
+            name=NotificationTemplateNames.STUDENT_SUBMISSION,
             description="Main",
             channel="EMAIL",
-            subject="Update on your request {request_number} - {new_status}",
+            subject="Update for {request_number}: {new_status}",
             template_body=LAYOUT,
             status_messages={
                 NotificationContentKeys.SUBMITTED: "CUSTOM submitted text for {request_number}.",
@@ -228,8 +228,7 @@ class EmailNotificationTests(TestCase):
         _subject, html, _text = render_email(
             "Hi {request_number}", "<div>{status_message}</div>", "Doc [{document_name}]", {}
         )
-        self.assertIn("Doc", html)
-        self.assertNotIn("[]", html)
+        self.assertIn("Doc []", html)
 
     def test_dynamic_link_value_cannot_inject_unsafe_scheme(self):
         _subject, html, _text = render_email(
@@ -264,38 +263,84 @@ class EmailNotificationTests(TestCase):
             self.client_staff.get("/api/notifications/templates/").status_code, 403
         )
 
-    def test_collection_does_not_create_and_supports_list_retrieve_update_delete(self):
-        create = self.client_admin.post(
-            "/api/notifications/templates/",
-            {"name": NotificationTemplateNames.WORKFLOW},
-            format="json",
-        )
-        self.assertEqual(create.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+    def test_create_list_retrieve_update_delete_and_audit(self):
+        NotificationTemplate.objects.filter(
+            name__in=[
+                NotificationTemplateNames.PAYMENT_VERIFICATION,
+                NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
+            ]
+        ).delete()
+        payload = {
+            "name": NotificationTemplateNames.PAYMENT_VERIFICATION,
+            "description": "Created via API",
+            "subject": "API {request_number}",
+            "template_body": LAYOUT,
+            "status_messages": {NotificationContentKeys.ISSUED: "Issued custom {request_number}"},
+            "channel": "EMAIL",
+            "is_active": False,
+        }
+        created = self.client_admin.post("/api/notifications/templates/", payload, format="json")
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        self.assertEqual(created.data["channel"], "EMAIL")
+        self.assertFalse(created.data["is_active"])
+
+        payload2 = dict(payload, name=NotificationTemplateNames.PAYMENT_RECORD_ISSUE)
+        created2 = self.client_admin.post("/api/notifications/templates/", payload2, format="json")
+        self.assertEqual(created2.status_code, status.HTTP_201_CREATED)
+        duplicate = self.client_admin.post("/api/notifications/templates/", payload, format="json")
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+
         listing = self.client_admin.get("/api/notifications/templates/")
         self.assertEqual(listing.status_code, 200)
-        self.assertEqual(listing.data["count"], 1)
+        self.assertGreaterEqual(listing.data["count"], len(NotificationTemplateNames.all()))
 
-        detail = self.client_admin.get(f"/api/notifications/templates/{self.template.id}/")
+        detail = self.client_admin.get(f"/api/notifications/templates/{created.data['id']}/")
         self.assertEqual(detail.status_code, 200)
 
         updated = self.client_admin.patch(
-            f"/api/notifications/templates/{self.template.id}/",
+            f"/api/notifications/templates/{created.data['id']}/",
             {"description": "Updated description"},
             format="json",
         )
         self.assertEqual(updated.status_code, 200)
         self.assertEqual(updated.data["description"], "Updated description")
 
-        deleted = self.client_admin.delete(f"/api/notifications/templates/{self.template.id}/")
+        deleted = self.client_admin.delete(f"/api/notifications/templates/{created.data['id']}/")
         self.assertEqual(deleted.status_code, status.HTTP_204_NO_CONTENT)
-        self.assertFalse(NotificationTemplate.objects.filter(pk=self.template.id).exists())
+        self.assertFalse(NotificationTemplate.objects.filter(pk=created.data["id"]).exists())
         self.assertTrue(
-            AuditLog.objects.filter(action="DELETE", object_id=str(self.template.id)).exists()
+            AuditLog.objects.filter(action="DELETE", object_id=str(created.data["id"])).exists()
         )
         self.assertEqual(
-            self.client_admin.get(f"/api/notifications/templates/{self.template.id}/").status_code,
+            self.client_admin.get(f"/api/notifications/templates/{created.data['id']}/").status_code,
             404,
         )
+
+    def test_create_without_status_message_token_returns_400(self):
+        resp = self.client_admin.post(
+            "/api/notifications/templates/",
+            {
+                "name": "Bad",
+                "subject": "Hi {request_number}",
+                "template_body": "<p>No token</p>",
+                "status_messages": {},
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_create_with_unknown_status_key_returns_400(self):
+        resp = self.client_admin.post(
+            "/api/notifications/templates/",
+            {
+                "name": "Bad Key",
+                "subject": "Hi {request_number}",
+                "template_body": LAYOUT,
+                "status_messages": {"BOGUS": "text"},
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
 
     def test_options_and_placeholders_include_content_keys(self):
         resp = self.client_admin.get("/api/notifications/templates/options/")
@@ -354,10 +399,7 @@ class EmailNotificationTests(TestCase):
         )
         request_obj = self.make_request("REQ-DISPATCH-3", RequestStatuses.SUBMITTED, self.verification_step)
         self.assertTrue(dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED))
-        self.assertEqual(
-            mail.outbox[0].subject,
-            "Update on your request REQ-DISPATCH-3 - Submitted",
-        )
+        self.assertEqual(mail.outbox[0].subject, "Update for REQ-DISPATCH-3: SUBMITTED")
 
     def test_no_template_logs_and_skips_without_raising(self):
         NotificationTemplate.objects.all().delete()
@@ -379,10 +421,21 @@ class EmailNotificationTests(TestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     def test_content_keys_select_templates_by_unique_name(self):
-        template = get_workflow_template(NotificationContentKeys.PAYMENT_PENDING)
-        self.assertEqual(template.name, NotificationTemplateNames.WORKFLOW)
-        for key in NotificationContentKeys.all():
-            self.assertEqual(template.id, get_workflow_template(key).id)
+        submission_template = get_workflow_template(NotificationContentKeys.PAYMENT_PENDING)
+        self.assertEqual(submission_template.name, NotificationTemplateNames.STUDENT_SUBMISSION)
+        self.assertEqual(
+            submission_template.id,
+            get_workflow_template(NotificationContentKeys.SUBMITTED).id,
+        )
+        workflow_template = get_workflow_template(NotificationContentKeys.DOCUMENT_VERIFIED)
+        self.assertEqual(workflow_template.name, NotificationTemplateNames.WORKFLOW)
+        for key in (
+            NotificationContentKeys.VERIFIED,
+            NotificationContentKeys.PROCESSING,
+            NotificationContentKeys.COMPLETED,
+            NotificationContentKeys.ISSUED,
+        ):
+            self.assertEqual(workflow_template.id, get_workflow_template(key).id)
 
     def test_named_seeder_creates_missing_templates_idempotently(self):
         NotificationTemplate.objects.all().delete()
@@ -456,10 +509,7 @@ class EmailNotificationTests(TestCase):
                 },
             )
         message = self.assert_one_email("Payment verified", "REQ-CONFIRM")
-        self.assertEqual(
-            message.subject,
-            "Update on your request REQ-CONFIRM - Payment Verified",
-        )
+        self.assertEqual(message.subject, "Payment verified - REQ-CONFIRM")
 
     def test_reject_payment_sends_payment_issue_with_reason(self):
         _request_obj, payment = self._payment_stage_request("REQ-REJECTPAY")

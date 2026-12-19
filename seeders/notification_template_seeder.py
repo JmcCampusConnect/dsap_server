@@ -13,7 +13,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_BODY = (
     "<p>Dear {student_name},</p>\n"
     "<p>{status_message}</p>\n"
-    "<p>Current status: {new_status}</p>\n"
     "<p>Track your request: "
     "<a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
@@ -21,10 +20,55 @@ DEFAULT_BODY = (
 
 DEFAULT_TEMPLATES = (
     {
+        "name": NotificationTemplateNames.STUDENT_SUBMISSION,
+        "description": "Sent when a student submits an application or payment becomes pending.",
+        "subject": "Application received - {request_number}",
+        "content_keys": (
+            NotificationContentKeys.SUBMITTED,
+            NotificationContentKeys.PAYMENT_PENDING,
+        ),
+    },
+    {
+        "name": NotificationTemplateNames.PAYMENT_VERIFICATION,
+        "description": "Sent after staff verify and confirm an offline payment.",
+        "subject": "Payment verified - {request_number}",
+        "content_keys": (NotificationContentKeys.PAYMENT_VERIFIED,),
+    },
+    {
+        "name": NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
+        "description": "Sent when staff identify an issue with a payment record.",
+        "subject": "Payment issue - {request_number}",
+        "content_keys": (NotificationContentKeys.PAYMENT_ISSUE,),
+    },
+    {
+        "name": NotificationTemplateNames.DOCUMENT_REJECTION,
+        "description": "Sent when a submitted document is rejected and needs correction.",
+        "subject": "Document correction required - {request_number}",
+        "content_keys": (NotificationContentKeys.DOCUMENT_REJECTED,),
+    },
+    {
+        "name": NotificationTemplateNames.STUDENT_RESUBMISSION,
+        "description": "Sent when a student resubmits an application after making corrections.",
+        "subject": "Application resubmitted - {request_number}",
+        "content_keys": (NotificationContentKeys.RESUBMITTED,),
+    },
+    {
+        "name": NotificationTemplateNames.DEPARTMENT_FORM_RETURN,
+        "description": "Sent when the department returns an application for correction.",
+        "subject": "Application returned - {request_number}",
+        "content_keys": (NotificationContentKeys.RETURNED,),
+    },
+    {
         "name": NotificationTemplateNames.WORKFLOW,
-        "description": "Shared email layout for all workflow status notifications.",
-        "subject": "Update on your request {request_number} - {new_status}",
-        "content_keys": NotificationContentKeys.all(),
+        "description": "Shared email layout for document verification and later workflow stages.",
+        "subject": "Workflow update - {request_number}",
+        "content_keys": (
+            NotificationContentKeys.DOCUMENT_VERIFIED,
+            NotificationContentKeys.VERIFIED,
+            NotificationContentKeys.PROCESSING,
+            NotificationContentKeys.COMPLETED,
+            NotificationContentKeys.ISSUED,
+        ),
     },
 )
 

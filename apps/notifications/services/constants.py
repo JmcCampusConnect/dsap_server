@@ -25,12 +25,12 @@ SUPPORTED_PLACEHOLDERS = {
     },
     "previous_status": {
         "description": "Application status before the current transition",
-        "sample": "Submitted",
+        "sample": "SUBMITTED",
         "required": False,
     },
     "new_status": {
         "description": "Application status after the current transition",
-        "sample": "Verified",
+        "sample": "VERIFIED",
         "required": False,
     },
     "remarks": {
@@ -40,7 +40,7 @@ SUPPORTED_PLACEHOLDERS = {
     },
     "action_date": {
         "description": "Date and time of the event / workflow action",
-        "sample": "18 Dec 2026, 19:01 UTC",
+        "sample": "2026-11-15 10:30 UTC",
         "required": False,
     },
     "portal_url": {

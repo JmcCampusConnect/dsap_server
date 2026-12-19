@@ -146,10 +146,7 @@ def html_to_plain_text(html_text: str) -> str:
     if not html_text:
         return ""
     # Normalize line breaks and block endings
-    text = re.sub(r"<\/p[^>]*>", "\n\n", html_text, flags=re.IGNORECASE)
-    text = re.sub(
-        r"<(?:br|hr|\/tr|\/h[1-6]|\/li)[^>]*>", "\n", text, flags=re.IGNORECASE
-    )
+    text = re.sub(r"<(?:br|hr|\/p|\/tr|\/h[1-6]|\/li)[^>]*>", "\n", html_text, flags=re.IGNORECASE)
     # Strip remaining HTML tags
     text = re.sub(r"<[^>]+>", "", text)
     # Decode HTML entities (&nbsp;, &amp;, etc.)
@@ -254,39 +251,13 @@ def render_status_message(
     into the layout body at {status_message} and sanitized together with it
     (so it is NOT sanitized/escaped again here).
     """
-    status_text = status_text or ""
-    validate_placeholders(status_text, field_name="status_message")
-    if "status_message" in extract_placeholders(status_text):
+    validate_placeholders(status_text or "", field_name="status_message")
+    if "status_message" in extract_placeholders(status_text or ""):
         raise ValidationError(
             "Status message text cannot contain the reserved {status_message} placeholder."
         )
-    context = context or {}
-    if not str(context.get("remarks") or "").strip():
-        status_text = re.sub(
-            r"\s*Remarks:\s*\{remarks\}\.?",
-            "",
-            status_text,
-            flags=re.IGNORECASE,
-        )
-    if not str(context.get("previous_status") or "").strip():
-        status_text = re.sub(
-            r"\s*Previous status:\s*\{previous_status\}\.?",
-            "",
-            status_text,
-            flags=re.IGNORECASE,
-        )
-    if not str(context.get("document_name") or "").strip():
-        status_text = re.sub(
-            r"\bYour document\s+\{document_name\}",
-            "The document",
-            status_text,
-            flags=re.IGNORECASE,
-        )
-        status_text = re.sub(r"[\[(]\s*\{document_name\}\s*[\])]", "", status_text)
     _, html_ctx = _plain_and_html_contexts(context)
-    rendered = PLACEHOLDER_PATTERN.sub(lambda m: html_ctx.get(m.group(1), ""), status_text)
-    rendered = re.sub(r"[ \t]{2,}", " ", rendered)
-    return re.sub(r" ([,.])", r"\1", rendered)
+    return PLACEHOLDER_PATTERN.sub(lambda m: html_ctx.get(m.group(1), ""), status_text or "")
 
 
 def render_email(
