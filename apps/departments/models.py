@@ -6,14 +6,7 @@ class ServiceDepartment(models.Model):
     id = models.BigAutoField(primary_key=True)
     code = models.CharField(max_length=20, unique=True)
     name = models.CharField(max_length=150)
-    hod_user_id = models.ForeignKey(
-        'accounts.User',
-        on_delete=models.RESTRICT,
-        null=True,
-        blank=True,
-        db_column='hod_user_id'
-    )
-    status = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -21,7 +21,7 @@ class ReportsModuleTestCase(TestCase):
         # Ensure a second service department (LIB) and users exist for scoping tests
         lib_dept, _ = ServiceDepartment.objects.get_or_create(
             code="LIB",
-            defaults={"name": "Library", "status": True},
+            defaults={"name": "Library", "is_active": True},
         )
         dept_admin_role = Role.objects.get(name=Roles.SERVICE_DEPT_ADMIN)
         dept_staff_role = Role.objects.get(name=Roles.SERVICE_DEPT_STAFF)

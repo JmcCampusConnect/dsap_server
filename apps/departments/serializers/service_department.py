@@ -1,7 +1,6 @@
 from rest_framework import serializers
 
 from apps.departments.models import ServiceDepartment
-from apps.accounts.role_constants import Roles
 
 
 class ServiceDepartmentSerializer(serializers.ModelSerializer):
@@ -11,8 +10,7 @@ class ServiceDepartmentSerializer(serializers.ModelSerializer):
             "id",
             "code",
             "name",
-            "hod_user_id",
-            "status",
+            "is_active",
         ]
         read_only_fields = ["id"]
 
@@ -33,17 +31,6 @@ class ServiceDepartmentSerializer(serializers.ModelSerializer):
 
         return value
 
-    def validate_hod_user_id(self, value):
-        if value is None:
-            return value
-        
-        # HOD must have SERVICE_DEPT_ADMIN role
-        if value.role_id.name != Roles.SERVICE_DEPT_ADMIN:
-            raise serializers.ValidationError(
-                "Selected HOD must have SERVICE_DEPT_ADMIN role."
-            )
-        return value
-
     def create(self, validated_data):
         department = ServiceDepartment.objects.create(**validated_data)
 
@@ -59,10 +46,9 @@ class ServiceDepartmentSerializer(serializers.ModelSerializer):
         
         # If user is NOT System Admin, restrict fields
         if user and not user.is_system_admin():
-            # Dept Admin can only update name and hod_user_id (profile fields)
+            # Department admins can only update profile fields.
             allowed_fields = {
                 'name',
-                'hod_user_id',
             }
             for field in list(validated_data.keys()):
                 if field not in allowed_fields:

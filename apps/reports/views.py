@@ -295,7 +295,7 @@ class ReportOptionsView(APIView):
 
         # 1. Service Departments
         if user.is_system_admin():
-            depts_qs = ServiceDepartment.objects.filter(status__iexact='active').order_by('name')
+            depts_qs = ServiceDepartment.objects.filter(is_active=True).order_by('name')
         else:
             dept_id = getattr(user.service_department_id, 'id', None)
             depts_qs = ServiceDepartment.objects.filter(id=dept_id)

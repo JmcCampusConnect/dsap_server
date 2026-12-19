@@ -12,7 +12,6 @@ import openpyxl
 
 from apps.departments.models import ServiceDepartment
 from apps.departments.serializers import ServiceDepartmentSerializer
-from apps.accounts.models import User
 from apps.accounts.permissions import (
     CanManageServiceDepartment,
     IsSystemAdmin,
@@ -26,7 +25,7 @@ from common.pagination import StandardPagination
 class ServiceDepartmentViewSet(viewsets.ModelViewSet):
     serializer_class = ServiceDepartmentSerializer
     pagination_class = StandardPagination
-    ordering_fields = ["code", "name", "status", "updated_at"]
+    ordering_fields = ["code", "name", "is_active", "updated_at"]
     ordering = ["code", "id"]
 
     def get_queryset(self):
@@ -42,13 +41,11 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             search_filter = (
                 Q(code__icontains=search)
                 | Q(name__icontains=search)
-                | Q(hod_user_id__username__icontains=search)
-                | Q(hod_user_id__email__icontains=search)
             )
             normalized_search = search.lower()
             if normalized_search in {"active", "true", "inactive", "false"}:
                 search_filter |= Q(
-                    status=normalized_search in {"active", "true"}
+                    is_active=normalized_search in {"active", "true"}
                 )
             qs = qs.filter(search_filter)
 
@@ -60,8 +57,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         if name:
             qs = qs.filter(name=name)
 
-        status_param = self.request.query_params.get("status", "").strip().lower()
-        if status_param:
+        is_active_param = self.request.query_params.get("is_active", "").strip().lower()
+        if is_active_param:
             status_values = {
                 "true": True,
                 "1": True,
@@ -70,14 +67,10 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                 "0": False,
                 "inactive": False,
             }
-            if status_param in status_values:
-                qs = qs.filter(status=status_values[status_param])
+            if is_active_param in status_values:
+                qs = qs.filter(is_active=status_values[is_active_param])
             else:
                 qs = qs.none()
-
-        hod_user_id = self.request.query_params.get("hod_user_id", "").strip()
-        if hod_user_id:
-            qs = qs.filter(hod_user_id=hod_user_id)
 
         # Apply role-based filtering
         if user.is_system_admin():
@@ -117,22 +110,22 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         new_data = self.get_serializer(updated_instance).data
 
         changes = {}
-        status_changed = False
-        old_status = old_data.get('status')
-        new_status = new_data.get('status')
+        is_active_changed = False
+        old_is_active = old_data.get('is_active')
+        new_is_active = new_data.get('is_active')
         
         for key, new_value in new_data.items():
             old_value = old_data.get(key)
             if old_value != new_value:
                 changes[key] = {"old": old_value, "new": new_value}
-                if key == 'status':
-                    status_changed = True
+                if key == 'is_active':
+                    is_active_changed = True
 
         # Log as ACTIVATE or DEACTIVATE if only status is changing
-        if status_changed and len(changes) == 1:
-            if old_status is True and new_status is False:
+        if is_active_changed and len(changes) == 1:
+            if old_is_active is True and new_is_active is False:
                 action = "DEACTIVATE"
-            elif old_status is False and new_status is True:
+            elif old_is_active is False and new_is_active is True:
                 action = "ACTIVATE"
             else:
                 action = "UPDATE"
@@ -152,8 +145,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
         snapshot = self.get_serializer(department).data
         object_id = department.pk
 
-        department.status = False
-        department.save(update_fields=["status", "updated_at"])
+        department.is_active = False
+        department.save(update_fields=["is_active", "updated_at"])
 
         AuditLog.log(
             request=request,
@@ -192,30 +185,9 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             base_qs.exclude(name="").values_list("name", flat=True).distinct().order_by("name")
         )
 
-        # HOD options: id + display label from related user
-        hod_entries = (
-            base_qs.exclude(hod_user_id=None)
-            .select_related("hod_user_id")
-            .values(
-                "hod_user_id__id",
-                "hod_user_id__username",
-                "hod_user_id__email",
-            )
-            .distinct()
-            .order_by("hod_user_id__username")
-        )
-        hod_options = [
-            {
-                "value": str(entry["hod_user_id__id"]),
-                "label": entry["hod_user_id__username"] or entry["hod_user_id__email"] or str(entry["hod_user_id__id"]),
-            }
-            for entry in hod_entries
-        ]
-
         return Response({
             "codes": [{"value": c, "label": c} for c in codes],
             "names": [{"value": n, "label": n} for n in names],
-            "hods": hod_options,
             "statuses": [
                 {"value": "true", "label": "Active"},
                 {"value": "false", "label": "Inactive"},
@@ -224,22 +196,20 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="export")
     def export_excel(self, request):
-        qs = self.get_queryset().select_related("hod_user_id")
+        qs = self.get_queryset()
 
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Service Departments"
 
-        headers = ["Code", "Name", "HOD Username", "Status"]
+        headers = ["Code", "Name", "Is Active"]
         ws.append(headers)
 
         for department in qs:
-            hod_username = department.hod_user_id.username if department.hod_user_id else ""
             ws.append([
                 department.code,
                 department.name,
-                hod_username,
-                str(department.status).lower(),
+                str(department.is_active).lower(),
             ])
 
         response = HttpResponse(
@@ -283,7 +253,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             return Response({"error": "File is empty or contains only headers"}, status=status.HTTP_400_BAD_REQUEST)
 
         headers = [str(h).strip() for h in rows[0] if h is not None]
-        expected_headers = ["Code", "Name", "HOD Username", "Status"]
+        expected_headers = ["Code", "Name", "Is Active"]
 
         if len(headers) < len(expected_headers) or headers[:len(expected_headers)] != expected_headers:
             return Response(
@@ -302,10 +272,9 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
 
             code = str(row[0]).strip().upper() if row[0] is not None else ""
             name = str(row[1]).strip() if row[1] is not None else ""
-            hod_username = str(row[2]).strip() if len(row) > 2 and row[2] is not None else ""
-            status_value = (
-                str(row[3]).strip().lower()
-                if len(row) > 3 and row[3] is not None
+            is_active_value = (
+                str(row[2]).strip().lower()
+                if len(row) > 2 and row[2] is not None
                 else "true"
             )
             status_values = {
@@ -334,19 +303,8 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
             elif len(name) > 150:
                 row_errors.append("Department Name exceeds the maximum allowed length.")
 
-            if status_value not in status_values:
-                row_errors.append("Status must be true or false.")
-
-            hod_user_obj = None
-            if hod_username:
-                try:
-                    user = User.objects.get(username=hod_username)
-                    if user.role_id.name != "SERVICE_DEPT_ADMIN":
-                        row_errors.append(f"User '{hod_username}' is not a Service Department Admin.")
-                    else:
-                        hod_user_obj = user
-                except User.DoesNotExist:
-                    row_errors.append(f"HOD username '{hod_username}' does not exist.")
+            if is_active_value not in status_values:
+                row_errors.append("Is Active must be true or false.")
 
             if row_errors:
                 errors.append({"row": row_idx, "errors": row_errors})
@@ -355,8 +313,7 @@ class ServiceDepartmentViewSet(viewsets.ModelViewSet):
                     ServiceDepartment(
                         code=code,
                         name=name,
-                        hod_user_id=hod_user_obj,
-                        status=status_values.get(status_value, True),
+                        is_active=status_values.get(is_active_value, True),
                     )
                 )
 

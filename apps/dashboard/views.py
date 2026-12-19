@@ -240,7 +240,7 @@ class DashboardView(APIView):
 
         if system_admin:
             active_users = User.objects.filter(is_active=True).count()
-            service_departments = ServiceDepartment.objects.count()
+            service_departments = ServiceDepartment.objects.filter(is_active=True).count()
             service_counts = dict(
                 Service.objects.values("service_department_id_id")
                 .annotate(total=Count("id"))

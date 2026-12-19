@@ -23,16 +23,12 @@ ALLOWED_HOSTS = [
 ]
 
 INSTALLED_APPS = [
-    'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
-    'django.contrib.sessions',
-    'django.contrib.messages',
     'django.contrib.staticfiles',
     'rest_framework',
     'corsheaders',
     'rest_framework_simplejwt',
-    'rest_framework_simplejwt.token_blacklist',
     'common',
     'apps.accounts',
     'apps.audit',
@@ -53,11 +49,8 @@ MIDDLEWARE = [
     'csp.middleware.CSPMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
-    'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
-    'django.contrib.auth.middleware.AuthenticationMiddleware',
-    'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
@@ -72,7 +65,6 @@ TEMPLATES = [
             'context_processors': [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
-                'django.contrib.messages.context_processors.messages',
             ],
         },
     },
@@ -125,18 +117,19 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # ----------------------------------------------------------------------
-# JWT & Cookie lifetimes (aligned with specification)
+# Per-tab session lifetimes
 # ----------------------------------------------------------------------
-JWT_ACCESS_TOKEN_LIFETIME_MIN = int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MIN', '15'))   # 15 min
-JWT_REFRESH_TOKEN_LIFETIME_DAYS = int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '7'))  # 7 days
-REFRESH_COOKIE_PERSISTENT_AGE = 60 * 60 * 24 * JWT_REFRESH_TOKEN_LIFETIME_DAYS
+PER_TAB_ACCESS_TOKEN_MINUTES = int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MIN') or '15')
+PER_TAB_REFRESH_TOKEN_DAYS = int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS') or '7')
+PER_TAB_ABSOLUTE_SESSION_DAYS = int(os.environ.get('SESSION_ABSOLUTE_LIFETIME_DAYS') or '7')
 
 # ----------------------------------------------------------------------
 # Django REST Framework
 # ----------------------------------------------------------------------
 REST_FRAMEWORK = {
+    'EXCEPTION_HANDLER': 'common.exceptions.drf_exception_handler_with_codes',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'apps.accounts.authentication.PerTabSessionAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.AllowAny',
@@ -185,10 +178,7 @@ LOGGING = {
 # SimpleJWT Configuration
 # ----------------------------------------------------------------------
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=JWT_ACCESS_TOKEN_LIFETIME_MIN),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=JWT_REFRESH_TOKEN_LIFETIME_DAYS),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=PER_TAB_ACCESS_TOKEN_MINUTES),
     'ALGORITHM': 'HS256',
     "SIGNING_KEY": SECRET_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
@@ -197,7 +187,6 @@ SIMPLE_JWT = {
     'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
     'TOKEN_TYPE_CLAIM': 'token_type',
     'JTI_CLAIM': 'jti',
-    'REFRESH_TOKEN_CLASS': 'apps.accounts.tokens.CustomRefreshToken',
 }
 
 # ----------------------------------------------------------------------
@@ -212,8 +201,8 @@ else:
         for origin in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',')
         if origin.strip()
     ]
-CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = (*default_headers, 'x-auth-tab-id')
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOW_HEADERS = default_headers
 
 # ----------------------------------------------------------------------
 # CSRF Cookie Hardening (defense‑in‑depth)

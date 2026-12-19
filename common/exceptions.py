@@ -7,6 +7,21 @@ handler emits it verbatim (no extra ``{"detail": ...}`` wrapper).
 
 from rest_framework import status
 from rest_framework.exceptions import APIException
+from rest_framework.views import exception_handler as drf_exception_handler
+
+
+def drf_exception_handler_with_codes(exc, context):
+    response = drf_exception_handler(exc, context)
+    if response is None:
+        return response
+
+    exc_codes = exc.get_codes() if hasattr(exc, "get_codes") else None
+    code = exc_codes if isinstance(exc_codes, str) else getattr(exc, "default_code", None)
+    if code and isinstance(response.data, dict) and "code" not in response.data:
+        detail = response.data.get("detail")
+        if detail is not None:
+            response.data = {"detail": str(detail), "code": code}
+    return response
 
 
 class FieldNotEditableError(APIException):

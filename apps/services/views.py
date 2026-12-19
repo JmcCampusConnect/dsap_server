@@ -216,7 +216,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
         if user.is_authenticated and not user.is_system_admin():
             user_dept_id = getattr(user.service_department_id, "id", None) if user.service_department_id else None
             departments = (
-                ServiceDepartment.objects.filter(id=user_dept_id, status=True)
+                ServiceDepartment.objects.filter(id=user_dept_id, is_active=True)
                 if user_dept_id
                 else ServiceDepartment.objects.none()
             )
@@ -224,7 +224,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
             codes = dept_services.values_list('code', flat=True).distinct().order_by('code')
             names = dept_services.values_list('name', flat=True).distinct().order_by('name')
         else:
-            departments = ServiceDepartment.objects.filter(status=True).order_by("name")
+            departments = ServiceDepartment.objects.filter(is_active=True).order_by("name")
             codes = Service.objects.values_list('code', flat=True).distinct().order_by('code')
             names = Service.objects.values_list('name', flat=True).distinct().order_by('name')
 
@@ -281,7 +281,8 @@ class ServiceViewSet(viewsets.ModelViewSet):
         List all enabled services grouped by department.
         """
         departments = ServiceDepartment.objects.filter(
-            service__status=True
+            is_active=True,
+            service__status=True,
         ).distinct().order_by('name')
         serializer = ServiceDirectoryDepartmentSerializer(departments, many=True)
         return Response(serializer.data)
@@ -308,7 +309,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
         """
         departments = ServiceDepartment.objects.annotate(
             service_count=Count('service', filter=Q(service__status=True))
-        ).filter(service_count__gt=0).order_by('name')
+        ).filter(is_active=True, service_count__gt=0).order_by('name')
         serializer = ServiceDepartmentWithCountSerializer(departments, many=True)
         return Response(serializer.data)
 
@@ -647,7 +648,8 @@ class ServiceDirectoryViewSet(GenericViewSet):
         GET /api/service-directory/ - List all enabled services grouped by department.
         """
         departments = ServiceDepartment.objects.filter(
-            service__status=True
+            is_active=True,
+            service__status=True,
         ).distinct().order_by('name')
         serializer = ServiceDirectoryDepartmentSerializer(departments, many=True)
         return Response(serializer.data)
@@ -674,7 +676,7 @@ class ServiceDirectoryViewSet(GenericViewSet):
         """
         departments = ServiceDepartment.objects.annotate(
             service_count=Count('service', filter=Q(service__status=True))
-        ).filter(service_count__gt=0).order_by('name')
+        ).filter(is_active=True, service_count__gt=0).order_by('name')
         serializer = ServiceDepartmentWithCountSerializer(departments, many=True)
         return Response(serializer.data)
 

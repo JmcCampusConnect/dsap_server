@@ -2,6 +2,7 @@ from django.contrib.auth.hashers import make_password
 from django.db import transaction
 from rest_framework import serializers
 from apps.accounts.models import Role, User
+from apps.accounts.services import revoke_user_sessions
 from apps.accounts.role_constants import Roles
 from apps.departments.models import AcademicDepartment
 
@@ -199,6 +200,9 @@ class StudentSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         register_number = validated_data.get('register_number', instance.register_number)
         dob = validated_data.get('dob', instance.dob)
+        old_password_hash = instance.user_id.password_hash if instance.user_id else None
+        old_role_id = instance.user_id.role_id_id if instance.user_id else None
+        old_is_active = instance.user_id.is_active if instance.user_id else None
         email = validated_data.pop('email', None)
         role = self._get_student_role(validated_data.pop('role_id', None))
         department = self._get_department_from_register_number(
@@ -220,6 +224,13 @@ class StudentSerializer(serializers.ModelSerializer):
             instance.user_id.role_id = role
             instance.user_id.is_active = bool(instance.status)
             instance.user_id.save()
+
+            if instance.user_id.password_hash != old_password_hash:
+                revoke_user_sessions(instance.user_id, "password_changed")
+            elif instance.user_id.role_id_id != old_role_id:
+                revoke_user_sessions(instance.user_id, "role_changed")
+            elif instance.user_id.is_active != old_is_active and not instance.user_id.is_active:
+                revoke_user_sessions(instance.user_id, "admin_disabled")
 
         instance.save()
         return instance

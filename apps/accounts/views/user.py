@@ -10,6 +10,7 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from apps.audit.models import AuditLog
+from apps.accounts.services import revoke_user_sessions
 from ..models import User
 from ..permissions import IsOwnServiceDepartment, IsUserManager
 from ..role_constants import Roles
@@ -129,6 +130,9 @@ class UserViewSet(viewsets.ModelViewSet):
             )
 
         old_data = self.get_serializer(instance).data
+        old_role_id = instance.role_id_id
+        old_is_active = instance.is_active
+        old_password_hash = instance.password_hash
         updated_instance = serializer.save()
         new_data = self.get_serializer(updated_instance).data
 
@@ -146,6 +150,13 @@ class UserViewSet(viewsets.ModelViewSet):
                 obj=updated_instance,
                 changes=changes,
             )
+
+        if updated_instance.password_hash != old_password_hash:
+            revoke_user_sessions(updated_instance, "password_changed")
+        elif updated_instance.role_id_id != old_role_id:
+            revoke_user_sessions(updated_instance, "role_changed")
+        elif updated_instance.is_active != old_is_active and not updated_instance.is_active:
+            revoke_user_sessions(updated_instance, "admin_disabled")
             
     def perform_destroy(self, instance):
         if instance.role_id.name == Roles.SYSTEM_ADMIN:
@@ -159,6 +170,7 @@ class UserViewSet(viewsets.ModelViewSet):
         old_status = instance.is_active
         instance.is_active = False
         instance.save()
+        revoke_user_sessions(instance, "admin_disabled")
 
         AuditLog.log(
             request=self.request,
@@ -458,6 +470,7 @@ class UserViewSet(viewsets.ModelViewSet):
             serializer.validated_data["password"]
         )
         user.save()
+        revoke_user_sessions(user, "password_changed")
 
         AuditLog.log(
             request=request,
