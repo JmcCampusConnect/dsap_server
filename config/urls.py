@@ -1,11 +1,7 @@
-from django.contrib import admin
 from django.urls import include, path
 
 
 urlpatterns = [
-
-    # Admin
-    path('admin/', admin.site.urls),
 
     # Accounts 
     path("api/auth/", include("apps.accounts.urls.auth")),
