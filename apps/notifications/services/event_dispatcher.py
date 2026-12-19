@@ -61,9 +61,14 @@ def _document_name(document) -> str:
     return ""
 
 
+def _status_label(status_value: str | None) -> str:
+    return " ".join(part.capitalize() for part in str(status_value or "").split("_"))
+
+
 def build_event_context(
     request_obj,
     recipient: ResolvedRecipient,
+    content_key: str | None = None,
     previous_status: str | None = None,
     remarks: str = "",
     document=None,
@@ -85,10 +90,12 @@ def build_event_context(
         "register_number": recipient.register_number or "",
         "request_number": getattr(request_obj, "request_number", "") or "",
         "service_name": service_name,
-        "previous_status": str(previous_status or ""),
-        "new_status": str(getattr(request_obj, "current_status", "") or ""),
+        "previous_status": _status_label(previous_status),
+        "new_status": _status_label(
+            content_key or getattr(request_obj, "current_status", "")
+        ),
         "remarks": str(remarks or ""),
-        "action_date": now.strftime("%Y-%m-%d %H:%M UTC"),
+        "action_date": now.strftime("%d %b %Y, %H:%M UTC"),
         "document_name": _document_name(document),
         "portal_url": portal_url,
     }
@@ -153,6 +160,7 @@ def dispatch_notification(
         context = build_event_context(
             request_obj,
             recipient,
+            content_key=content_key,
             previous_status=previous_status,
             remarks=remarks,
             document=document,

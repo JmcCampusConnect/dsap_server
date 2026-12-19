@@ -168,37 +168,23 @@ class NotificationContentKeys:
 
 
 class NotificationTemplateNames:
-    """Canonical unique template names used to route notification content keys."""
+    """Canonical notification template name used for all workflow content keys."""
 
-    STUDENT_SUBMISSION = "Student Submission / Payment Pending"
-    PAYMENT_VERIFICATION = "Payment Verification"
-    PAYMENT_RECORD_ISSUE = "Payment Record Issue"
-    DOCUMENT_REJECTION = "Document Rejection"
-    STUDENT_RESUBMISSION = "Student Correction and Resubmission"
-    DEPARTMENT_FORM_RETURN = "Department Form Return"
     WORKFLOW = "Workflow Notifications"
 
     @classmethod
     def all(cls):
-        return (
-            cls.STUDENT_SUBMISSION,
-            cls.PAYMENT_VERIFICATION,
-            cls.PAYMENT_RECORD_ISSUE,
-            cls.DOCUMENT_REJECTION,
-            cls.STUDENT_RESUBMISSION,
-            cls.DEPARTMENT_FORM_RETURN,
-            cls.WORKFLOW,
-        )
+        return (cls.WORKFLOW,)
 
 
 CONTENT_KEY_TEMPLATE_NAMES = {
-    NotificationContentKeys.PAYMENT_PENDING: NotificationTemplateNames.STUDENT_SUBMISSION,
-    NotificationContentKeys.SUBMITTED: NotificationTemplateNames.STUDENT_SUBMISSION,
-    NotificationContentKeys.PAYMENT_VERIFIED: NotificationTemplateNames.PAYMENT_VERIFICATION,
-    NotificationContentKeys.PAYMENT_ISSUE: NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
-    NotificationContentKeys.DOCUMENT_REJECTED: NotificationTemplateNames.DOCUMENT_REJECTION,
-    NotificationContentKeys.RESUBMITTED: NotificationTemplateNames.STUDENT_RESUBMISSION,
-    NotificationContentKeys.RETURNED: NotificationTemplateNames.DEPARTMENT_FORM_RETURN,
+    NotificationContentKeys.PAYMENT_PENDING: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.SUBMITTED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.PAYMENT_VERIFIED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.PAYMENT_ISSUE: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.DOCUMENT_REJECTED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.RESUBMITTED: NotificationTemplateNames.WORKFLOW,
+    NotificationContentKeys.RETURNED: NotificationTemplateNames.WORKFLOW,
     NotificationContentKeys.DOCUMENT_VERIFIED: NotificationTemplateNames.WORKFLOW,
     NotificationContentKeys.VERIFIED: NotificationTemplateNames.WORKFLOW,
     NotificationContentKeys.PROCESSING: NotificationTemplateNames.WORKFLOW,
@@ -211,67 +197,52 @@ CONTENT_KEY_TEMPLATE_NAMES = {
 # (or an empty) entry for a content key, and for the seeded default template.
 DEFAULT_STATUS_MESSAGES = {
     NotificationContentKeys.PAYMENT_PENDING: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been submitted on {action_date} and is awaiting payment verification. "
-        "Current status: {new_status}. Please complete the payment and submit the "
-        "challan to the department office. Track your request: {portal_url}"
+        "Your request {request_number} for {service_name} has been submitted on "
+        "{action_date} and is awaiting payment verification. Please complete the "
+        "payment and submit the challan to the department office."
     ),
     NotificationContentKeys.PAYMENT_VERIFIED: (
-        "Dear {student_name}, payment for your request {request_number} "
-        "({service_name}) has been verified on {action_date}. "
-        "Current status: {new_status}. Track your request: {portal_url}"
+        "Payment for your request {request_number} ({service_name}) has been "
+        "verified on {action_date}."
     ),
     NotificationContentKeys.PAYMENT_ISSUE: (
-        "Dear {student_name}, there is an issue with the payment for your request "
-        "{request_number} ({service_name}). Current status: {new_status}. "
-        "Remarks: {remarks} Please contact the department office. "
-        "Track your request: {portal_url}"
+        "There is an issue with the payment for your request {request_number} "
+        "({service_name}). Remarks: {remarks}. Please contact the department office."
     ),
     NotificationContentKeys.SUBMITTED: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been submitted successfully on {action_date}. "
-        "Current status: {new_status}. Track your request: {portal_url}"
+        "Your request {request_number} for {service_name} has been submitted "
+        "successfully on {action_date}."
     ),
     NotificationContentKeys.RESUBMITTED: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been resubmitted on {action_date}. Current status: {new_status}. "
-        "Track your request: {portal_url}"
+        "Your request {request_number} for {service_name} has been resubmitted "
+        "on {action_date}."
     ),
     NotificationContentKeys.DOCUMENT_VERIFIED: (
-        "Dear {student_name}, your document {document_name} for request "
-        "{request_number} ({service_name}) has been verified. "
-        "Current status: {new_status}. Track your request: {portal_url}"
+        "Your document {document_name} for request {request_number} "
+        "({service_name}) has been verified."
     ),
     NotificationContentKeys.DOCUMENT_REJECTED: (
-        "Dear {student_name}, your document {document_name} for request "
-        "{request_number} ({service_name}) requires correction. "
-        "Remarks: {remarks} Current status: {new_status}. "
-        "Please update the document on the student portal: {portal_url}"
+        "Your document {document_name} for request {request_number} "
+        "({service_name}) requires correction. Remarks: {remarks}. Please update "
+        "the document on the student portal."
     ),
     NotificationContentKeys.RETURNED: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been returned for correction. Current status: {new_status}. "
-        "Remarks: {remarks} Please update the details on the student portal: {portal_url}"
+        "Your request {request_number} for {service_name} has been returned for "
+        "correction. Remarks: {remarks}. Please update the details on the student portal."
     ),
     NotificationContentKeys.VERIFIED: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been verified. Status changed from {previous_status} to {new_status} "
-        "on {action_date}. Track your request: {portal_url}"
+        "Your request {request_number} for {service_name} has been verified on "
+        "{action_date}. Previous status: {previous_status}."
     ),
     NotificationContentKeys.PROCESSING: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "is now being processed. Status changed from {previous_status} to "
-        "{new_status} on {action_date}. Remarks: {remarks} "
-        "Track your request: {portal_url}"
+        "Your request {request_number} for {service_name} is now being processed "
+        "since {action_date}. Previous status: {previous_status}. Remarks: {remarks}."
     ),
     NotificationContentKeys.COMPLETED: (
-        "Dear {student_name}, your request {request_number} for {service_name} "
-        "has been completed. Current status: {new_status}. "
-        "Your document will be available on the portal: {portal_url}"
+        "Your request {request_number} for {service_name} has been completed. "
+        "Your document will be available on the portal."
     ),
     NotificationContentKeys.ISSUED: (
-        "Dear {student_name}, the document for your request {request_number} "
-        "({service_name}) has been issued. Current status: {new_status}. "
-        "View your application: {portal_url}"
+        "The document for your request {request_number} ({service_name}) has been issued."
     ),
 }
