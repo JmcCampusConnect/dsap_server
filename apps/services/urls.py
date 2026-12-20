@@ -1,6 +1,13 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from apps.services.views import ServiceViewSet, ServiceFieldViewSet, ServiceDocumentViewSet, ServiceDirectoryViewSet
+from apps.services.views import (
+    ServiceViewSet,
+    ServiceFieldViewSet,
+    ServiceFeeComponentViewSet,
+    ServiceDocumentViewSet,
+    ServiceDirectoryViewSet,
+)
+from apps.services.fee_quote_views import ServiceFeeQuoteView
 from apps.workflow.views import WorkflowStepViewSet
 
 router = DefaultRouter()
@@ -8,6 +15,20 @@ router.register(r"", ServiceViewSet, basename="service")
 router.register(r"^(?P<service_id>\d+)/documents", ServiceDocumentViewSet, basename="service-documents")
 
 urlpatterns = [
+
+    path("<int:service_id>/fee-quote/", ServiceFeeQuoteView.as_view(), name="service-fee-quote"),
+    path(
+        "<int:service_id>/fee-components/",
+        ServiceFeeComponentViewSet.as_view({"get": "list", "post": "create"}),
+        name="service-fee-components",
+    ),
+    path(
+        "<int:service_id>/fee-components/<int:pk>/",
+        ServiceFeeComponentViewSet.as_view(
+            {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
+        ),
+        name="service-fee-component-detail",
+    ),
     
     # CRUD for service fields
     path("<int:service_id>/fields/", ServiceFieldViewSet.as_view({'get': 'list', 'post': 'create'})),

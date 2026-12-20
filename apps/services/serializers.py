@@ -1,8 +1,9 @@
 import re
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from django.db import models, transaction
 from django.db.models import Count
-from apps.services.models import Service, ServiceField, ServiceDocument
+from apps.services.models import Service, ServiceField, ServiceDocument, ServiceFeeComponent
 from apps.departments.models import ServiceDepartment
 from apps.workflow.models import WorkflowStep
 from apps.workflow.serializers import WorkflowStepSerializer
@@ -59,6 +60,41 @@ class ServiceFieldSerializer(serializers.ModelSerializer):
                 data.pop("options_json", None)
         
         return data
+
+
+class ServiceFeeComponentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ServiceFeeComponent
+        fields = [
+            "id",
+            "service_id",
+            "label",
+            "pricing_type",
+            "amount",
+            "quantity_field_id",
+            "condition",
+            "display_order",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "service_id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        component = self.instance or ServiceFeeComponent(
+            service_id=self.context.get("service")
+        )
+        for field, value in attrs.items():
+            setattr(component, field, value)
+
+        try:
+            component.clean()
+        except DjangoValidationError as exc:
+            if hasattr(exc, "message_dict"):
+                raise serializers.ValidationError(exc.message_dict) from exc
+            raise serializers.ValidationError(exc.messages) from exc
+
+        return attrs
 
 
 class ServiceSerializer(serializers.ModelSerializer):

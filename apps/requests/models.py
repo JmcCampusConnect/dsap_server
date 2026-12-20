@@ -116,3 +116,32 @@ class RequestFieldValue(models.Model):
 
     def __str__(self):
         return f"{self.request_id} - {self.field_id}"
+
+
+class RequestFeeLine(models.Model):
+
+    id = models.BigAutoField(primary_key=True)
+
+    request_id = models.ForeignKey(
+        'requests.Request',
+        on_delete=models.CASCADE,
+        db_column='request_id',
+        related_name='fee_lines'
+    )
+
+    component_id = models.ForeignKey(
+        'services.ServiceFeeComponent',
+        on_delete=models.SET_NULL,
+        null=True,
+        db_column='component_id',
+        related_name='+'
+    )
+
+    label = models.CharField(max_length=150)
+    quantity = models.SmallIntegerField(default=1)
+    unit_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    line_total = models.DecimalField(max_digits=10, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'request_fee_line'

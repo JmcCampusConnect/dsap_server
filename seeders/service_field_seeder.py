@@ -4,11 +4,12 @@ from django.db import transaction
 
 try:
     from apps.requests.models import RequestFieldValue
-    from apps.services.models import Service, ServiceField
+    from apps.services.models import Service, ServiceFeeComponent, ServiceField
     HAS_MODELS = True
 except Exception as exc:
     RequestFieldValue = None
     Service = None
+    ServiceFeeComponent = None
     ServiceField = None
     HAS_MODELS = False
     print(f"Models could not be imported: {exc}")
@@ -18,6 +19,7 @@ def _clear_service_field_data(service: Service) -> None:
     if RequestFieldValue is None:
         return
     RequestFieldValue.objects.filter(field_id__service_id=service).delete()
+    ServiceFeeComponent.objects.filter(service_id=service).delete()
     ServiceField.objects.filter(service_id=service).delete()
 
 

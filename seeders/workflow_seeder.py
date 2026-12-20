@@ -90,7 +90,11 @@ def run() -> dict[str, Any]:
             WorkflowStep.objects.filter(service_id=service).delete()
 
             configured_steps = []
-            if service.base_fee > 0:
+            has_fee_component = service.fee_components.filter(
+                is_active=True,
+                amount__gt=0,
+            ).exists()
+            if service.base_fee > 0 or has_fee_component:
                 configured_steps.append({
                     "step_order": 1,
                     "step_name": "Payment Verification",

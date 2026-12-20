@@ -8,7 +8,7 @@ from django.db.models import Q, Count
 from django.shortcuts import get_object_or_404
 
 from apps.audit.models import AuditLog
-from apps.services.models import Service, ServiceField, ServiceDocument
+from apps.services.models import Service, ServiceField, ServiceDocument, ServiceFeeComponent
 from apps.departments.models import ServiceDepartment
 from apps.accounts.models import Role
 from apps.accounts.role_constants import Roles
@@ -23,6 +23,7 @@ from apps.services.serializers import (
     ServiceSerializer, 
     ServiceFieldSerializer, 
     ServiceDocumentSerializer,
+    ServiceFeeComponentSerializer,
     ServiceDetailSerializer,
     ServiceDirectoryDepartmentSerializer,
     ServiceDirectoryServiceSerializer,
@@ -519,6 +520,133 @@ class ServiceFieldViewSet(viewsets.ModelViewSet):
         return Response(
             {"detail": "Reordered successfully", "updated": len(updated_fields)},
             status=status.HTTP_200_OK
+        )
+
+
+class ServiceFeeComponentViewSet(viewsets.ModelViewSet):
+    serializer_class = ServiceFeeComponentSerializer
+    pagination_class = None
+
+    WRITE_ACTIONS = {"create", "update", "partial_update", "destroy"}
+
+    def get_permissions(self):
+        if self.action in self.WRITE_ACTIONS:
+            return [IsAuthenticated(), (IsSystemAdmin | IsServiceDeptAdmin)()]
+        return [
+            IsAuthenticated(),
+            (IsSystemAdmin | IsServiceDeptAdmin | IsServiceDeptStaff)(),
+        ]
+
+    def _get_and_authorize_service(self, service_id, require_write=False):
+        service = get_object_or_404(Service, id=service_id)
+        user = self.request.user
+        if user.is_authenticated and not user.is_system_admin():
+            user_dept_id = (
+                getattr(user.service_department_id, "id", None)
+                if user.service_department_id
+                else None
+            )
+            if not user_dept_id or service.service_department_id_id != user_dept_id:
+                raise NotFound("Service not found.")
+        if require_write and not (
+            user.is_system_admin() or user.has_role(Roles.SERVICE_DEPT_ADMIN)
+        ):
+            raise PermissionDenied(
+                "You do not have permission to modify fee components for this service."
+            )
+        return service
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        service_id = self.kwargs.get("service_id")
+        if service_id is not None:
+            context["service"] = self._get_and_authorize_service(
+                service_id,
+                require_write=self.action in self.WRITE_ACTIONS,
+            )
+        return context
+
+    def get_queryset(self):
+        service_id = self.kwargs.get("service_id")
+        if not service_id:
+            return ServiceFeeComponent.objects.none()
+        self._get_and_authorize_service(service_id)
+        queryset = ServiceFeeComponent.objects.filter(
+            service_id=service_id
+        ).select_related("service_id", "quantity_field_id")
+        user = self.request.user
+        if user.is_authenticated and not user.is_system_admin():
+            user_dept_id = (
+                getattr(user.service_department_id, "id", None)
+                if user.service_department_id
+                else None
+            )
+            if not user_dept_id:
+                return ServiceFeeComponent.objects.none()
+            queryset = queryset.filter(service_id__service_department_id=user_dept_id)
+        return queryset.order_by("display_order", "id")
+
+    def perform_create(self, serializer):
+        service = self._get_and_authorize_service(
+            self.kwargs["service_id"],
+            require_write=True,
+        )
+        display_order = serializer.validated_data.get("display_order", 0)
+        if display_order == 0:
+            last_component = (
+                ServiceFeeComponent.objects.filter(service_id=service)
+                .order_by("-display_order")
+                .first()
+            )
+            display_order = last_component.display_order + 1 if last_component else 1
+        instance = serializer.save(service_id=service, display_order=display_order)
+        AuditLog.log(
+            request=self.request,
+            action="CREATE",
+            obj=instance,
+            changes=self.get_serializer(instance).data,
+        )
+
+    def perform_update(self, serializer):
+        self._get_and_authorize_service(
+            self.kwargs["service_id"],
+            require_write=True,
+        )
+        instance = self.get_object()
+        old_data = self.get_serializer(instance).data
+        updated_instance = serializer.save()
+        new_data = self.get_serializer(updated_instance).data
+        changes = {
+            key: {"old": old_data.get(key), "new": value}
+            for key, value in new_data.items()
+            if old_data.get(key) != value
+        }
+        AuditLog.log(
+            request=self.request,
+            action="UPDATE",
+            obj=updated_instance,
+            changes=changes,
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        self._get_and_authorize_service(
+            self.kwargs["service_id"],
+            require_write=True,
+        )
+        instance = self.get_object()
+        object_id = instance.id
+        snapshot = self.get_serializer(instance).data
+        instance.delete()
+        AuditLog.log(
+            request=request,
+            action="DELETE",
+            obj=instance,
+            object_id=object_id,
+            changes=snapshot,
+        )
+        return Response(
+            {"detail": "Fee component deleted successfully"},
+            status=status.HTTP_204_NO_CONTENT,
         )
 
 

@@ -7,6 +7,7 @@ from rest_framework.exceptions import APIException
 
 from apps.audit.models import AuditLog
 from apps.requests.models import Request
+from apps.requests.services import apply_fee
 from apps.workflow.constants import (
     NotificationContentKeys,
     RequestStatuses,
@@ -57,7 +58,7 @@ def submit_request(request_obj, *, submitted_by, offline_payment_acknowledged=Fa
             )
 
         service = locked_request.service_id
-        fee = Decimal(service.base_fee or 0)
+        fee = apply_fee(locked_request)
         payment, _ = Payment.objects.select_for_update().get_or_create(
             request_id=locked_request,
             defaults={"amount": fee, "payment_status": PaymentStatuses.PENDING},
