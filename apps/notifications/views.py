@@ -5,7 +5,7 @@ Audit logging integrated for all administrative modifications.
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -48,9 +48,15 @@ def _content_key_entries():
     ]
 
 
-class NotificationTemplateViewSet(viewsets.ModelViewSet):
+class NotificationTemplateViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
     """
-    Full CRUD for administrator-managed email templates.
+    Read, update, and delete administrator-managed email templates.
     Strictly protected for SYSTEM_ADMIN role.
     """
 
@@ -89,21 +95,6 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
                 "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             },
             status=status.HTTP_200_OK,
-        )
-
-    def perform_create(self, serializer):
-        instance = serializer.save(channel=NotificationChannels.EMAIL)
-        AuditLog.log(
-            request=self.request,
-            action="CREATE",
-            obj=instance,
-            object_repr=f"NotificationTemplate {instance.name or instance.id}",
-            changes={
-                "name": instance.name,
-                "channel": instance.channel,
-                "subject": instance.subject,
-                "is_active": instance.is_active,
-            },
         )
 
     def perform_update(self, serializer):

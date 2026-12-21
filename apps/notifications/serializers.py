@@ -24,7 +24,7 @@ def _raise_serializer_validation(exc: DjangoValidationError):
 
 
 class NotificationTemplateSerializer(serializers.ModelSerializer):
-    """Full CRUD serializer. `channel` is forced to EMAIL server-side."""
+    """Serializer for reading and updating templates; channel is forced to EMAIL."""
 
     class Meta:
         model = NotificationTemplate
@@ -47,8 +47,10 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
         return value
 
     def validate_name(self, value):
-        if value not in NotificationTemplateNames.all() and (
-            self.instance is None or value != self.instance.name
+        if (
+            self.instance is not None
+            and value not in NotificationTemplateNames.all()
+            and value != self.instance.name
         ):
             raise serializers.ValidationError(
                 "Choose one of the supported unique notification template names."

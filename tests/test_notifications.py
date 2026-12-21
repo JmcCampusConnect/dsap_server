@@ -263,84 +263,40 @@ class EmailNotificationTests(TestCase):
             self.client_staff.get("/api/notifications/templates/").status_code, 403
         )
 
-    def test_create_list_retrieve_update_delete_and_audit(self):
-        NotificationTemplate.objects.filter(
-            name__in=[
-                NotificationTemplateNames.PAYMENT_VERIFICATION,
-                NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
-            ]
-        ).delete()
-        payload = {
-            "name": NotificationTemplateNames.PAYMENT_VERIFICATION,
-            "description": "Created via API",
-            "subject": "API {request_number}",
-            "template_body": LAYOUT,
-            "status_messages": {NotificationContentKeys.ISSUED: "Issued custom {request_number}"},
-            "channel": "EMAIL",
-            "is_active": False,
-        }
-        created = self.client_admin.post("/api/notifications/templates/", payload, format="json")
-        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
-        self.assertEqual(created.data["channel"], "EMAIL")
-        self.assertFalse(created.data["is_active"])
+    def test_create_is_not_allowed(self):
+        response = self.client_admin.post(
+            "/api/notifications/templates/",
+            {"name": NotificationTemplateNames.PAYMENT_VERIFICATION},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
 
-        payload2 = dict(payload, name=NotificationTemplateNames.PAYMENT_RECORD_ISSUE)
-        created2 = self.client_admin.post("/api/notifications/templates/", payload2, format="json")
-        self.assertEqual(created2.status_code, status.HTTP_201_CREATED)
-        duplicate = self.client_admin.post("/api/notifications/templates/", payload, format="json")
-        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
-
+    def test_list_retrieve_update_delete_and_audit(self):
         listing = self.client_admin.get("/api/notifications/templates/")
         self.assertEqual(listing.status_code, 200)
         self.assertGreaterEqual(listing.data["count"], len(NotificationTemplateNames.all()))
 
-        detail = self.client_admin.get(f"/api/notifications/templates/{created.data['id']}/")
+        detail = self.client_admin.get(f"/api/notifications/templates/{self.template.id}/")
         self.assertEqual(detail.status_code, 200)
 
         updated = self.client_admin.patch(
-            f"/api/notifications/templates/{created.data['id']}/",
+            f"/api/notifications/templates/{self.template.id}/",
             {"description": "Updated description"},
             format="json",
         )
         self.assertEqual(updated.status_code, 200)
         self.assertEqual(updated.data["description"], "Updated description")
 
-        deleted = self.client_admin.delete(f"/api/notifications/templates/{created.data['id']}/")
+        deleted = self.client_admin.delete(f"/api/notifications/templates/{self.template.id}/")
         self.assertEqual(deleted.status_code, status.HTTP_204_NO_CONTENT)
-        self.assertFalse(NotificationTemplate.objects.filter(pk=created.data["id"]).exists())
+        self.assertFalse(NotificationTemplate.objects.filter(pk=self.template.id).exists())
         self.assertTrue(
-            AuditLog.objects.filter(action="DELETE", object_id=str(created.data["id"])).exists()
+            AuditLog.objects.filter(action="DELETE", object_id=str(self.template.id)).exists()
         )
         self.assertEqual(
-            self.client_admin.get(f"/api/notifications/templates/{created.data['id']}/").status_code,
+            self.client_admin.get(f"/api/notifications/templates/{self.template.id}/").status_code,
             404,
         )
-
-    def test_create_without_status_message_token_returns_400(self):
-        resp = self.client_admin.post(
-            "/api/notifications/templates/",
-            {
-                "name": "Bad",
-                "subject": "Hi {request_number}",
-                "template_body": "<p>No token</p>",
-                "status_messages": {},
-            },
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 400)
-
-    def test_create_with_unknown_status_key_returns_400(self):
-        resp = self.client_admin.post(
-            "/api/notifications/templates/",
-            {
-                "name": "Bad Key",
-                "subject": "Hi {request_number}",
-                "template_body": LAYOUT,
-                "status_messages": {"BOGUS": "text"},
-            },
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 400)
 
     def test_options_and_placeholders_include_content_keys(self):
         resp = self.client_admin.get("/api/notifications/templates/options/")
