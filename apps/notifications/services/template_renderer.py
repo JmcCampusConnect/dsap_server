@@ -14,8 +14,6 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
 from django.utils.html import escape
 
-from apps.workflow.constants import NotificationContentKeys
-
 from .constants import SUPPORTED_PLACEHOLDERS, get_sample_context
 
 PLACEHOLDER_PATTERN = re.compile(r"\{([a-zA-Z0-9_]+)\}")
@@ -145,8 +143,19 @@ def html_to_plain_text(html_text: str) -> str:
     """Convert HTML content into clean, readable plain text."""
     if not html_text:
         return ""
-    # Normalize line breaks and block endings
-    text = re.sub(r"<(?:br|hr|\/p|\/tr|\/h[1-6]|\/li)[^>]*>", "\n", html_text, flags=re.IGNORECASE)
+    # Keep paragraph blocks distinct in the plain-text alternative.
+    text = re.sub(
+        r"<(?:br|hr)[^>]*>",
+        "\n",
+        html_text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"</(?:p|tr|h[1-6]|li)\s*>",
+        "\n\n",
+        text,
+        flags=re.IGNORECASE,
+    )
     # Strip remaining HTML tags
     text = re.sub(r"<[^>]+>", "", text)
     # Decode HTML entities (&nbsp;, &amp;, etc.)
@@ -196,37 +205,6 @@ def validate_template_content(subject: str, template_body: str) -> None:
     if not template_body or not template_body.strip():
         raise ValidationError("Template body cannot be empty.")
     validate_placeholders(template_body, field_name="template_body")
-    if "status_message" not in extract_placeholders(template_body):
-        raise ValidationError(
-            "Template body must contain the {status_message} placeholder."
-        )
-
-
-def validate_status_messages(status_messages) -> None:
-    """Validate the {content_key: body_text} mapping of a template."""
-    if status_messages is None:
-        return
-    if not isinstance(status_messages, dict):
-        raise ValidationError("status_messages must be an object keyed by content key.")
-    allowed_keys = set(NotificationContentKeys.all())
-    for key, text in status_messages.items():
-        if key not in allowed_keys:
-            raise ValidationError(
-                f"Unknown status message key '{key}'. "
-                f"Allowed keys are: {', '.join(sorted(allowed_keys))}."
-            )
-        if text is None:
-            continue
-        if not isinstance(text, str):
-            raise ValidationError(f"status_messages['{key}'] must be text.")
-        if not text.strip():
-            continue
-        validate_placeholders(text, field_name=f"status_messages[{key}]")
-        if "status_message" in extract_placeholders(text):
-            raise ValidationError(
-                f"status_messages['{key}'] cannot contain the reserved "
-                "{status_message} placeholder."
-            )
 
 
 def _plain_and_html_contexts(context: dict[str, Any] | None):
@@ -236,65 +214,60 @@ def _plain_and_html_contexts(context: dict[str, Any] | None):
     for key in SUPPORTED_PLACEHOLDERS:
         val = ctx.get(key)
         val_str = "" if val is None else str(val)
+        if key in {"new_status", "previous_status"} and re.fullmatch(
+            r"[A-Z][A-Z0-9_]*", val_str
+        ):
+            val_str = " ".join(part.capitalize() for part in val_str.split("_"))
         plain_ctx[key] = val_str
         html_ctx[key] = escape(val_str)
     return plain_ctx, html_ctx
 
 
-def render_status_message(
-    status_text: str,
-    context: dict[str, Any] | None = None,
+OPTIONAL_PARAGRAPH_PLACEHOLDERS = {"previous_status", "document_name", "remarks"}
+
+
+def _remove_empty_optional_paragraphs(
+    body_template: str,
+    plain_context: dict[str, str],
 ) -> str:
-    """
-    Render one status-content text: placeholders are substituted with
-    HTML-escaped values. The result is a fragment intended to be inserted
-    into the layout body at {status_message} and sanitized together with it
-    (so it is NOT sanitized/escaped again here).
-    """
-    validate_placeholders(status_text or "", field_name="status_message")
-    if "status_message" in extract_placeholders(status_text or ""):
-        raise ValidationError(
-            "Status message text cannot contain the reserved {status_message} placeholder."
-        )
-    _, html_ctx = _plain_and_html_contexts(context)
-    return PLACEHOLDER_PATTERN.sub(lambda m: html_ctx.get(m.group(1), ""), status_text or "")
+    def remove_if_empty(match: re.Match) -> str:
+        optional_keys = extract_placeholders(match.group(0)) & OPTIONAL_PARAGRAPH_PLACEHOLDERS
+        if any(not plain_context.get(key, "").strip() for key in optional_keys):
+            return ""
+        return match.group(0)
+
+    return re.sub(
+        r"<p\b[^>]*>.*?</p\s*>",
+        remove_if_empty,
+        body_template,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
 
 
 def render_email(
     subject_template: str,
     body_template: str,
-    status_text: str,
     context: dict[str, Any] | None = None,
     sanitize: bool = True,
 ) -> tuple[str, str, str]:
     """
-    Full pipeline: render the status text, insert it at {status_message} in
-    the layout body (single substitution pass, so rendered values are never
-    double-escaped or re-substituted), sanitize the final body once, render
-    the subject, and derive the plain-text alternative.
+    Render subject and body placeholders, sanitize the final HTML once, and
+    derive the plain-text alternative from that same rendered body.
     Returns: (rendered_subject, rendered_html, rendered_text)
     """
     validate_template_content(subject_template, body_template)
     plain_ctx, html_ctx = _plain_and_html_contexts(context)
 
-    # 1. Status text (values escaped once), inserted raw into the layout.
-    rendered_status_html = render_status_message(status_text, context)
-    plain_ctx["status_message"] = html_to_plain_text(rendered_status_html)
-
-    # 2. Subject (raw values; {status_message} resolves to its plain text).
     rendered_subject = PLACEHOLDER_PATTERN.sub(
         lambda m: plain_ctx.get(m.group(1), ""), subject_template
     ).strip()
     rendered_subject = re.sub(r"[\r\n]+", " ", rendered_subject).strip()
 
-    # 3. Layout body: one pass over the authored template only.
-    def replace_html(match: re.Match) -> str:
-        key = match.group(1)
-        if key == "status_message":
-            return rendered_status_html
-        return html_ctx.get(key, "")
-
-    rendered_html = PLACEHOLDER_PATTERN.sub(replace_html, body_template)
+    body_with_optional_lines = _remove_empty_optional_paragraphs(body_template, plain_ctx)
+    rendered_html = PLACEHOLDER_PATTERN.sub(
+        lambda match: html_ctx.get(match.group(1), ""),
+        body_with_optional_lines,
+    )
     if sanitize:
         rendered_html = sanitize_html(rendered_html)
 
@@ -302,56 +275,19 @@ def render_email(
     return rendered_subject, rendered_html, rendered_text
 
 
-def render_template(
-    subject_template: str,
-    body_template: str,
-    context: dict[str, Any] | None = None,
-    sanitize: bool = True,
-    status_text: str | None = None,
-) -> tuple[str, str, str]:
-    """
-    Compatibility wrapper: renders subject/body where {status_message} is
-    filled from `status_text` (or a pre-rendered context value).
-    """
-    if status_text is None:
-        status_text = str((context or {}).get("status_message", "") or "")
-    return render_email(
-        subject_template=subject_template,
-        body_template=body_template,
-        status_text=status_text,
-        context=context,
-        sanitize=sanitize,
-    )
-
-
 def preview_template(
     subject_template: str,
     body_template: str,
     custom_context: dict[str, Any] | None = None,
-    status_messages: dict[str, str] | None = None,
-    status_key: str | None = None,
 ) -> dict[str, str]:
-    """
-    Helper for previewing a template with sample context and optional overrides.
-    `status_key` selects the status text (template override, else the
-    DEFAULT_STATUS_MESSAGES fallback); without one the first allowed key's
-    fallback is previewed.
-    """
-    from apps.workflow.constants import DEFAULT_STATUS_MESSAGES
-
+    """Preview a template with sample context and optional placeholder overrides."""
     merged_ctx = get_sample_context()
     if custom_context:
         merged_ctx.update({k: str(v) for k, v in custom_context.items() if v is not None})
 
-    key = status_key or NotificationContentKeys.all()[0]
-    if key not in NotificationContentKeys.all():
-        raise ValidationError(f"Unknown status key '{key}'.")
-    text = (status_messages or {}).get(key) or DEFAULT_STATUS_MESSAGES[key]
-
     subj, html_body, text_body = render_email(
         subject_template=subject_template,
         body_template=body_template,
-        status_text=text,
         context=merged_ctx,
         sanitize=True,
     )

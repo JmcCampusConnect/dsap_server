@@ -413,8 +413,7 @@ class DepartmentQueueTestCase(TestCase):
             )
         self.assertEqual(res.status_code, status.HTTP_200_OK)
 
-        # RETURNED email (seeded template + DEFAULT_STATUS_MESSAGES fallback)
-        # goes to the applicant student only.
+        # The rendered workflow template goes to the applicant student only.
         self.assertEqual(len(mail.outbox), 1)
         sent = mail.outbox[0]
         self.assertEqual(sent.to, [req.student_id.user_id.email])

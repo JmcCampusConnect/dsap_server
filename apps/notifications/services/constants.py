@@ -8,11 +8,6 @@ SUPPORTED_PLACEHOLDERS = {
         "sample": "Mohamed Jainul Haneef M I",
         "required": False,
     },
-    "register_number": {
-        "description": "Student's college register number",
-        "sample": "24MCA066",
-        "required": False,
-    },
     "request_number": {
         "description": "Unique service request tracking number",
         "sample": "REQ-2026-0001",
@@ -23,29 +18,19 @@ SUPPORTED_PLACEHOLDERS = {
         "sample": "Transcript Certificate",
         "required": False,
     },
-    "previous_status": {
-        "description": "Application status before the current transition",
-        "sample": "SUBMITTED",
+    "action_date": {
+        "description": "Date and time of the event / workflow action",
+        "sample": "18 Dec 2026, 19:01 UTC",
         "required": False,
     },
     "new_status": {
         "description": "Application status after the current transition",
-        "sample": "VERIFIED",
+        "sample": "Payment Pending",
         "required": False,
     },
-    "remarks": {
-        "description": "Staff remarks, comments, or reason for return/rejection",
-        "sample": "All required documents verified successfully.",
-        "required": False,
-    },
-    "action_date": {
-        "description": "Date and time of the event / workflow action",
-        "sample": "2026-11-15 10:30 UTC",
-        "required": False,
-    },
-    "portal_url": {
-        "description": "Direct link to view request on the student portal",
-        "sample": "http://localhost:5173/requests/my/1",
+    "previous_status": {
+        "description": "Application status before the current transition",
+        "sample": "Submitted",
         "required": False,
     },
     "document_name": {
@@ -53,10 +38,15 @@ SUPPORTED_PLACEHOLDERS = {
         "sample": "Community Certificate",
         "required": False,
     },
-    "status_message": {
-        "description": "Reserved: filled by the system with the rendered status-content text; template_body must contain {status_message}",
-        "sample": "Your request has been submitted successfully.",
-        "required": True,
+    "remarks": {
+        "description": "Staff remarks, comments, or reason for return/rejection",
+        "sample": "All required documents verified successfully.",
+        "required": False,
+    },
+    "portal_url": {
+        "description": "Direct link to view request on the student portal",
+        "sample": "http://localhost:5173/requests/my/1",
+        "required": False,
     },
 }
 

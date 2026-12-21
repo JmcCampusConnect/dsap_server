@@ -6,7 +6,7 @@ template with the canonical name for that content key.
 
 import logging
 import os
-from typing import Any
+from datetime import timezone as datetime_timezone
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -16,13 +16,12 @@ from django.utils import timezone
 from apps.notifications.models import NotificationChannels, NotificationTemplate
 from apps.workflow.constants import (
     CONTENT_KEY_TEMPLATE_NAMES,
-    DEFAULT_STATUS_MESSAGES,
     NotificationContentKeys,
 )
 
 from .email_dispatcher import send_email
 from .recipient_resolver import ResolvedRecipient, resolve_request_recipient
-from .template_renderer import render_email, validate_status_messages
+from .template_renderer import render_email
 
 logger = logging.getLogger(__name__)
 
@@ -82,26 +81,15 @@ def build_event_context(
 
     return {
         "student_name": recipient.student_name or "",
-        "register_number": recipient.register_number or "",
         "request_number": getattr(request_obj, "request_number", "") or "",
         "service_name": service_name,
         "previous_status": str(previous_status or ""),
         "new_status": str(getattr(request_obj, "current_status", "") or ""),
         "remarks": str(remarks or ""),
-        "action_date": now.strftime("%Y-%m-%d %H:%M UTC"),
+        "action_date": now.astimezone(datetime_timezone.utc).strftime("%d %b %Y, %H:%M UTC"),
         "document_name": _document_name(document),
         "portal_url": portal_url,
     }
-
-
-def resolve_status_text(template, content_key: str) -> str:
-    """Template override for the key, else the DEFAULT_STATUS_MESSAGES fallback."""
-    messages = getattr(template, "status_messages", None) or {}
-    if isinstance(messages, dict):
-        text = messages.get(content_key)
-        if isinstance(text, str) and text.strip():
-            return text
-    return DEFAULT_STATUS_MESSAGES[content_key]
 
 
 def dispatch_notification(
@@ -157,12 +145,9 @@ def dispatch_notification(
             remarks=remarks,
             document=document,
         )
-        status_text = resolve_status_text(template, content_key)
-        validate_status_messages(template.status_messages or {})
         subject, html_content, text_content = render_email(
             subject_template=template.subject,
             body_template=template.template_body,
-            status_text=status_text,
             context=context,
         )
 

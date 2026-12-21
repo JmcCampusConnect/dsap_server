@@ -13,11 +13,7 @@ from rest_framework.response import Response
 
 from apps.accounts.permissions import IsSystemAdmin
 from apps.audit.models import AuditLog
-from apps.workflow.constants import (
-    DEFAULT_STATUS_MESSAGES,
-    NotificationContentKeys,
-    NotificationTemplateNames,
-)
+from apps.workflow.constants import NotificationTemplateNames
 from common.pagination import StandardPagination
 
 from .models import NotificationChannels, NotificationTemplate
@@ -38,13 +34,6 @@ def _placeholder_entries():
             "required": info["required"],
         }
         for key, info in SUPPORTED_PLACEHOLDERS.items()
-    ]
-
-
-def _content_key_entries():
-    return [
-        {"key": key, "label": NotificationContentKeys.label_for(key)}
-        for key in NotificationContentKeys.all()
     ]
 
 
@@ -75,24 +64,20 @@ class NotificationTemplateViewSet(
     def options(self, request):
         return Response(
             {
-                "content_keys": _content_key_entries(),
                 "template_names": list(NotificationTemplateNames.all()),
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
-                "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             }
         )
 
     @action(detail=False, methods=["get"], url_path="placeholders")
     def placeholders(self, request):
-        """List supported placeholders, sample data, and content keys."""
+        """List supported placeholders and sample data."""
         return Response(
             {
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
-                "content_keys": _content_key_entries(),
                 "template_names": list(NotificationTemplateNames.all()),
-                "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             },
             status=status.HTTP_200_OK,
         )
@@ -104,7 +89,6 @@ class NotificationTemplateViewSet(
             "description",
             "subject",
             "template_body",
-            "status_messages",
             "is_active",
         )
         old_values = {k: getattr(old_instance, k) for k in tracked}
@@ -140,8 +124,8 @@ class NotificationTemplateViewSet(
     def preview(self, request, pk=None):
         """Preview rendered subject/HTML/text with sample data.
 
-        Accepts unsaved subject/template_body/status_messages and a
-        `status_key` selecting the status text. Sends nothing.
+        Accepts unsaved subject/template_body and optional placeholder
+        overrides. Sends nothing.
         """
         template = self.get_object()
         serializer = NotificationTemplatePreviewSerializer(data=request.data)
@@ -149,18 +133,11 @@ class NotificationTemplateViewSet(
         custom_context = serializer.validated_data.get("context", {})
         subject = serializer.validated_data.get("subject", template.subject)
         body = serializer.validated_data.get("template_body", template.template_body)
-        status_messages = serializer.validated_data.get(
-            "status_messages", template.status_messages or {}
-        )
-        status_key = serializer.validated_data.get("status_key")
-
         try:
             rendered = preview_template(
                 subject_template=subject,
                 body_template=body,
                 custom_context=custom_context,
-                status_messages=status_messages,
-                status_key=status_key,
             )
             return Response(rendered, status=status.HTTP_200_OK)
         except DjangoValidationError as exc:
