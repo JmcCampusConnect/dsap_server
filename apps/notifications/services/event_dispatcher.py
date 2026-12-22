@@ -6,7 +6,7 @@ template with the canonical name for that content key.
 
 import logging
 import os
-from datetime import timezone as datetime_timezone
+from datetime import datetime
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -21,6 +21,7 @@ from apps.workflow.constants import (
 
 from .email_dispatcher import send_email
 from .recipient_resolver import ResolvedRecipient, resolve_request_recipient
+from .constants import get_status_message
 from .template_renderer import render_email
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,13 @@ def build_event_context(
     previous_status: str | None = None,
     remarks: str = "",
     document=None,
+    action_at: datetime | None = None,
 ) -> dict[str, str]:
     """Build the placeholder context for one dispatch."""
-    now = timezone.now()
+    action_at = action_at or timezone.now()
+    if timezone.is_naive(action_at):
+        action_at = timezone.make_aware(action_at, timezone.get_default_timezone())
+    local_action_at = timezone.localtime(action_at, timezone.get_default_timezone())
     frontend_base = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
     if request_obj is not None and getattr(request_obj, "id", None):
         portal_url = f"{frontend_base}/requests/my/{request_obj.id}"
@@ -86,7 +91,7 @@ def build_event_context(
         "previous_status": str(previous_status or ""),
         "new_status": str(getattr(request_obj, "current_status", "") or ""),
         "remarks": str(remarks or ""),
-        "action_date": now.astimezone(datetime_timezone.utc).strftime("%d %b %Y, %H:%M UTC"),
+        "action_date": local_action_at.strftime("%d %b %Y, %H:%M %Z"),
         "document_name": _document_name(document),
         "portal_url": portal_url,
     }
@@ -98,6 +103,7 @@ def dispatch_notification(
     remarks: str = "",
     previous_status: str | None = None,
     document=None,
+    action_at: datetime | None = None,
     request=None,
 ) -> bool:
     """
@@ -144,7 +150,9 @@ def dispatch_notification(
             previous_status=previous_status,
             remarks=remarks,
             document=document,
+            action_at=action_at,
         )
+        context["status_message"] = get_status_message(content_key, context)
         subject, html_content, text_content = render_email(
             subject_template=template.subject,
             body_template=template.template_body,
@@ -197,6 +205,7 @@ def schedule_notification_dispatch(
     remarks: str = "",
     previous_status: str | None = None,
     document=None,
+    action_at: datetime | None = None,
     request=None,
 ) -> None:
     """
@@ -205,6 +214,7 @@ def schedule_notification_dispatch(
     """
     if request_obj is None:
         request_obj = request
+    action_at = action_at or timezone.now()
     request_id = request_obj.id if request_obj is not None else None
     document_id = getattr(document, "pk", None) if document is not None else None
     transaction.on_commit(
@@ -214,6 +224,7 @@ def schedule_notification_dispatch(
             remarks=remarks,
             previous_status=previous_status,
             document_id=document_id,
+            action_at=action_at,
         )
     )
 
@@ -224,6 +235,7 @@ def _post_commit_dispatch(
     remarks: str = "",
     previous_status: str | None = None,
     document_id: int | None = None,
+    action_at: datetime | None = None,
 ) -> None:
     """Invoked by transaction.on_commit to load fresh data and dispatch."""
     from apps.documents.models import Document
@@ -259,6 +271,7 @@ def _post_commit_dispatch(
             remarks=remarks,
             previous_status=previous_status,
             document=document_obj,
+            action_at=action_at,
         )
     except Exception:
         logger.exception(

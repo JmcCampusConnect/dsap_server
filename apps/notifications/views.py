@@ -25,16 +25,30 @@ from .services import SUPPORTED_PLACEHOLDERS, get_sample_context, preview_templa
 
 
 def _placeholder_entries():
-    return [
-        {
-            "key": key,
-            "token": f"{{{key}}}",
-            "description": info["description"],
-            "sample": info["sample"],
-            "required": info["required"],
-        }
-        for key, info in SUPPORTED_PLACEHOLDERS.items()
-    ]
+    visible_placeholders = (
+        "student_name",
+        "request_number",
+        "service_name",
+        "action_date",
+        "new_status",
+        "remarks",
+        "portal_url",
+        "status_message",
+    )
+    entries = []
+    for key in visible_placeholders:
+        info = SUPPORTED_PLACEHOLDERS.get(key)
+        if info is not None:
+            entries.append(
+                {
+                    "key": key,
+                    "token": f"{{{key}}}",
+                    "description": info["description"],
+                    "sample": info["sample"],
+                    "required": info["required"],
+                }
+            )
+    return entries
 
 
 class NotificationTemplateViewSet(

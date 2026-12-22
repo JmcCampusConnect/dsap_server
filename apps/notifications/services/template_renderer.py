@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
 from django.utils.html import escape
 
-from .constants import SUPPORTED_PLACEHOLDERS, get_sample_context
+from .constants import SUPPORTED_PLACEHOLDERS, get_sample_context, get_status_message
 
 PLACEHOLDER_PATTERN = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 
@@ -284,6 +284,8 @@ def preview_template(
     merged_ctx = get_sample_context()
     if custom_context:
         merged_ctx.update({k: str(v) for k, v in custom_context.items() if v is not None})
+    content_key = str(merged_ctx.get("new_status") or "SUBMITTED").upper().replace(" ", "_")
+    merged_ctx["status_message"] = get_status_message(content_key, merged_ctx)
 
     subj, html_body, text_body = render_email(
         subject_template=subject_template,

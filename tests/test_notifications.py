@@ -1,5 +1,6 @@
 """Tests for name-routed notification templates and email delivery."""
 
+from datetime import datetime
 from decimal import Decimal
 
 from django.core import mail
@@ -43,10 +44,9 @@ from seeders.notification_template_seeder import run as seed_notification_templa
 
 LAYOUT = (
     "<p>Dear {student_name},</p>"
-    "<p>Current status: {new_status}</p>"
-    "<p>Previous status: {previous_status}</p>"
-    "<p>Document: {document_name}</p>"
+    "<p>{status_message}</p>"
     "<p>Remarks: {remarks}</p>"
+    "<p>Current status: {new_status}</p>"
     '<p>Track your request: <a href="{portal_url}">{portal_url}</a></p>'
 )
 
@@ -196,12 +196,11 @@ class EmailNotificationTests(TestCase):
     # -- renderer / validation ----------------------------------------------
     def test_placeholder_validation_allows_valid_and_rejects_unknown(self):
         validate_placeholders(
-            "Hi {student_name} {request_number} {new_status} {document_name}"
+            "Hi {student_name} {request_number} {new_status} {document_name} "
+            "{status_message}"
         )
         with self.assertRaises(ValidationError):
             validate_placeholders("Hi {unknown_token}")
-        with self.assertRaises(ValidationError):
-            validate_placeholders("Hi {status_message}")
 
     def test_subject_validation_rejects_crlf(self):
         with self.assertRaises(ValidationError):
@@ -344,10 +343,9 @@ class EmailNotificationTests(TestCase):
                 "service_name",
                 "action_date",
                 "new_status",
-                "previous_status",
-                "document_name",
                 "remarks",
                 "portal_url",
+                "status_message",
             },
         )
         self.assertNotIn("status_messages", resp.data)
@@ -382,6 +380,28 @@ class EmailNotificationTests(TestCase):
             )
         )
         self.assert_one_email("Current status: Submitted", "Remarks: Documents received")
+        self.assertIn(
+            "Your request REQ-DISPATCH-1 for Transcript Certificate has been submitted "
+            "successfully on ",
+            mail.outbox[0].body,
+        )
+
+    def test_dispatch_uses_workflow_action_timestamp_in_configured_timezone(self):
+        request_obj = self.make_request(
+            "REQ-ACTION-TIME", RequestStatuses.SUBMITTED, self.verification_step
+        )
+        action_at = timezone.make_aware(
+            datetime(2026, 12, 21, 15, 30),
+            timezone.get_default_timezone(),
+        )
+        self.assertTrue(
+            dispatch_notification(
+                request_obj,
+                NotificationContentKeys.SUBMITTED,
+                action_at=action_at,
+            )
+        )
+        self.assertIn("21 Dec 2026, 15:30 UTC", mail.outbox[0].body)
 
     def test_dispatch_renders_status_from_workflow_context(self):
         request_obj = self.make_request("REQ-DISPATCH-2", RequestStatuses.COMPLETED, self.issuance_step)

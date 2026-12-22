@@ -8,11 +8,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BODY = (
     "<p>Dear {student_name},</p>\n"
-    "<p>Your request {request_number} for {service_name} was updated on {action_date}.</p>\n"
-    "<p>Current status: {new_status}</p>\n"
-    "<p>Previous status: {previous_status}</p>\n"
-    "<p>Document: {document_name}</p>\n"
+    "<p>{status_message}</p>\n"
     "<p>Remarks: {remarks}</p>\n"
+    "<p>Current status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
