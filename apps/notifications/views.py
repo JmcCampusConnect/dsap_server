@@ -25,15 +25,17 @@ from .services import SUPPORTED_PLACEHOLDERS, get_sample_context, preview_templa
 
 
 def _placeholder_entries():
+    sample_context = get_sample_context()
     visible_placeholders = (
         "student_name",
         "request_number",
         "service_name",
         "action_date",
         "new_status",
+        "previous_status",
+        "document_name",
         "remarks",
         "portal_url",
-        "status_message",
     )
     entries = []
     for key in visible_placeholders:
@@ -44,7 +46,7 @@ def _placeholder_entries():
                     "key": key,
                     "token": f"{{{key}}}",
                     "description": info["description"],
-                    "sample": info["sample"],
+                    "sample": sample_context.get(key, info["sample"]),
                     "required": info["required"],
                 }
             )
@@ -152,6 +154,7 @@ class NotificationTemplateViewSet(
                 subject_template=subject,
                 body_template=body,
                 custom_context=custom_context,
+                workflow=template.name == NotificationTemplateNames.WORKFLOW,
             )
             return Response(rendered, status=status.HTTP_200_OK)
         except DjangoValidationError as exc:

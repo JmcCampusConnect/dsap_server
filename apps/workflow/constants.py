@@ -169,18 +169,8 @@ class NotificationTemplateNames:
 
 
 CONTENT_KEY_TEMPLATE_NAMES = {
-    NotificationContentKeys.PAYMENT_PENDING: NotificationTemplateNames.STUDENT_SUBMISSION,
-    NotificationContentKeys.SUBMITTED: NotificationTemplateNames.STUDENT_SUBMISSION,
-    NotificationContentKeys.PAYMENT_VERIFIED: NotificationTemplateNames.PAYMENT_VERIFICATION,
-    NotificationContentKeys.PAYMENT_ISSUE: NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
-    NotificationContentKeys.DOCUMENT_REJECTED: NotificationTemplateNames.DOCUMENT_REJECTION,
-    NotificationContentKeys.RESUBMITTED: NotificationTemplateNames.STUDENT_RESUBMISSION,
-    NotificationContentKeys.RETURNED: NotificationTemplateNames.DEPARTMENT_FORM_RETURN,
-    NotificationContentKeys.DOCUMENT_VERIFIED: NotificationTemplateNames.WORKFLOW,
-    NotificationContentKeys.VERIFIED: NotificationTemplateNames.WORKFLOW,
-    NotificationContentKeys.PROCESSING: NotificationTemplateNames.WORKFLOW,
-    NotificationContentKeys.COMPLETED: NotificationTemplateNames.WORKFLOW,
-    NotificationContentKeys.ISSUED: NotificationTemplateNames.WORKFLOW,
+    key: NotificationTemplateNames.WORKFLOW
+    for key in NotificationContentKeys.all()
 }
 
 

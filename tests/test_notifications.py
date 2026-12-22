@@ -40,11 +40,13 @@ from apps.workflow.constants import (
     WorkflowStepKinds,
 )
 from apps.workflow.models import WorkflowStep
-from seeders.notification_template_seeder import run as seed_notification_templates
+from seeders.notification_template_seeder import (
+    WORKFLOW_BODY,
+    run as seed_notification_templates,
+)
 
 LAYOUT = (
     "<p>Dear {student_name},</p>"
-    "<p>{status_message}</p>"
     "<p>Remarks: {remarks}</p>"
     "<p>Current status: {new_status}</p>"
     '<p>Track your request: <a href="{portal_url}">{portal_url}</a></p>'
@@ -148,11 +150,11 @@ class EmailNotificationTests(TestCase):
         )
 
         self.template = NotificationTemplate.objects.create(
-            name=NotificationTemplateNames.STUDENT_SUBMISSION,
+            name=NotificationTemplateNames.WORKFLOW,
             description="Main",
             channel="EMAIL",
             subject="Update for {request_number}: {new_status}",
-            template_body=LAYOUT,
+            template_body=WORKFLOW_BODY,
         )
         seed_notification_templates()
 
@@ -197,8 +199,10 @@ class EmailNotificationTests(TestCase):
     def test_placeholder_validation_allows_valid_and_rejects_unknown(self):
         validate_placeholders(
             "Hi {student_name} {request_number} {new_status} {document_name} "
-            "{status_message}"
+            "{previous_status}"
         )
+        with self.assertRaises(ValidationError):
+            validate_placeholders("Hi {status_message}")
         with self.assertRaises(ValidationError):
             validate_placeholders("Hi {unknown_token}")
 
@@ -264,7 +268,7 @@ class EmailNotificationTests(TestCase):
             "<p>Current status: {new_status}</p><p>Date: {action_date}</p>",
         )
         self.assertIn("Current status: Payment Pending", preview["text"])
-        self.assertIn("Date: 18 Dec 2026, 19:01 UTC", preview["text"])
+        self.assertRegex(preview["text"], r"Date: \d{2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}")
 
     def test_dynamic_link_value_cannot_inject_unsafe_scheme(self):
         _subject, html, _text = render_email(
@@ -343,9 +347,10 @@ class EmailNotificationTests(TestCase):
                 "service_name",
                 "action_date",
                 "new_status",
+                "previous_status",
+                "document_name",
                 "remarks",
                 "portal_url",
-                "status_message",
             },
         )
         self.assertNotIn("status_messages", resp.data)
@@ -356,7 +361,7 @@ class EmailNotificationTests(TestCase):
             f"/api/notifications/templates/{self.template.id}/preview/",
             {
                 "subject": "Preview {request_number}",
-                "template_body": "<p>Status: {new_status}</p><p>Remarks: {remarks}</p>",
+                "template_body": WORKFLOW_BODY,
                 "context": {
                     "new_status": "PAYMENT_PENDING",
                     "remarks": "Blurry scan",
@@ -365,7 +370,8 @@ class EmailNotificationTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.data)
-        self.assertIn("Status: Payment Pending", resp.data["html"])
+        self.assertEqual(resp.data["subject"], "Payment pending - REQ-2026-0001")
+        self.assertIn("awaiting payment verification", resp.data["html"])
         self.assertIn("Remarks: Blurry scan", resp.data["html"])
         self.assertEqual(len(mail.outbox), 0)
 
@@ -421,37 +427,41 @@ class EmailNotificationTests(TestCase):
         )
         request_obj = self.make_request("REQ-DISPATCH-3", RequestStatuses.SUBMITTED, self.verification_step)
         self.assertTrue(dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED))
-        self.assertEqual(mail.outbox[0].subject, "Update for REQ-DISPATCH-3: Submitted")
+        self.assertEqual(mail.outbox[0].subject, "Application received - REQ-DISPATCH-3")
 
     def test_no_template_logs_and_skips_without_raising(self):
         NotificationTemplate.objects.all().delete()
         request_obj = self.make_request("REQ-NOTPL", RequestStatuses.SUBMITTED, self.verification_step)
-        with self.assertLogs("apps.notifications.services.event_dispatcher", level="ERROR"):
+        with self.assertLogs("apps.notifications.services.event_dispatcher", level="WARNING"):
             result = dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED)
         self.assertFalse(result)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_inactive_named_template_is_not_dispatched(self):
-        self.template.is_active = False
-        self.template.save(update_fields=["is_active"])
+        workflow_template = NotificationTemplate.objects.get(
+            name=NotificationTemplateNames.WORKFLOW
+        )
+        workflow_template.is_active = False
+        workflow_template.save(update_fields=["is_active"])
         request_obj = self.make_request(
             "REQ-INACTIVE", RequestStatuses.SUBMITTED, self.verification_step
         )
-        with self.assertLogs("apps.notifications.services.event_dispatcher", level="ERROR"):
+        with self.assertLogs("apps.notifications.services.event_dispatcher", level="WARNING"):
             result = dispatch_notification(request_obj, NotificationContentKeys.SUBMITTED)
         self.assertFalse(result)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_content_keys_select_templates_by_unique_name(self):
-        submission_template = get_workflow_template(NotificationContentKeys.PAYMENT_PENDING)
-        self.assertEqual(submission_template.name, NotificationTemplateNames.STUDENT_SUBMISSION)
-        self.assertEqual(
-            submission_template.id,
-            get_workflow_template(NotificationContentKeys.SUBMITTED).id,
-        )
-        workflow_template = get_workflow_template(NotificationContentKeys.DOCUMENT_VERIFIED)
+        workflow_template = get_workflow_template(NotificationContentKeys.PAYMENT_PENDING)
         self.assertEqual(workflow_template.name, NotificationTemplateNames.WORKFLOW)
         for key in (
+            NotificationContentKeys.SUBMITTED,
+            NotificationContentKeys.PAYMENT_VERIFIED,
+            NotificationContentKeys.PAYMENT_ISSUE,
+            NotificationContentKeys.DOCUMENT_REJECTED,
+            NotificationContentKeys.RESUBMITTED,
+            NotificationContentKeys.RETURNED,
+            NotificationContentKeys.DOCUMENT_VERIFIED,
             NotificationContentKeys.VERIFIED,
             NotificationContentKeys.PROCESSING,
             NotificationContentKeys.COMPLETED,

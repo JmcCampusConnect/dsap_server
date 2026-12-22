@@ -13,9 +13,11 @@ from .template_renderer import (
     preview_template,
     render_email,
     sanitize_html,
+    validate_template_tags,
     validate_placeholders,
     validate_subject,
     validate_template_content,
+    validate_workflow_template,
 )
 
 __all__ = [
@@ -33,7 +35,9 @@ __all__ = [
     "preview_template",
     "render_email",
     "sanitize_html",
+    "validate_template_tags",
     "validate_placeholders",
     "validate_subject",
     "validate_template_content",
+    "validate_workflow_template",
 ]

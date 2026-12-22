@@ -2,71 +2,13 @@
 Central Registry of Notification Placeholders and Sample Context.
 """
 
-from apps.workflow.constants import NotificationContentKeys
+from django.utils import timezone
 
 
-FALLBACK_STATUS_MESSAGE = (
-    "Your request {request_number} for {service_name} "
-    "has been updated on {action_date}."
-)
-
-STATUS_MESSAGE_TEMPLATES = {
-    NotificationContentKeys.SUBMITTED: (
-        "Your request {request_number} for {service_name} has been submitted "
-        "successfully on {action_date}."
-    ),
-    NotificationContentKeys.PAYMENT_PENDING: (
-        "Your request {request_number} for {service_name} has been submitted on "
-        "{action_date} and is awaiting payment verification. Please complete "
-        "the payment and submit the challan to the department office."
-    ),
-    NotificationContentKeys.PAYMENT_VERIFIED: (
-        "Payment for your request {request_number} ({service_name}) has been "
-        "verified on {action_date}."
-    ),
-    NotificationContentKeys.PAYMENT_ISSUE: (
-        "There is an issue with the payment for your request {request_number} "
-        "({service_name}). Please contact the department office."
-    ),
-    NotificationContentKeys.DOCUMENT_REJECTED: (
-        "Your document {document_name} for request {request_number} "
-        "({service_name}) requires correction. Please update the document on "
-        "the student portal."
-    ),
-    NotificationContentKeys.DOCUMENT_VERIFIED: (
-        "Your document {document_name} for request {request_number} "
-        "({service_name}) has been verified."
-    ),
-    NotificationContentKeys.RESUBMITTED: (
-        "Your request {request_number} for {service_name} has been resubmitted "
-        "on {action_date}."
-    ),
-    NotificationContentKeys.RETURNED: (
-        "Your request {request_number} for {service_name} has been returned "
-        "for correction. Please update the details on the student portal."
-    ),
-    NotificationContentKeys.VERIFIED: (
-        "Your request {request_number} for {service_name} has been verified "
-        "on {action_date}."
-    ),
-    NotificationContentKeys.PROCESSING: (
-        "Your request {request_number} for {service_name} is now being "
-        "processed since {action_date}."
-    ),
-    NotificationContentKeys.COMPLETED: (
-        "Your request {request_number} for {service_name} has been completed. "
-        "Your document will be available on the portal."
-    ),
-    NotificationContentKeys.ISSUED: (
-        "The document for your request {request_number} ({service_name}) "
-        "has been issued."
-    ),
-}
-
-
-def get_status_message(content_key: str, context: dict[str, str]) -> str:
-    template = STATUS_MESSAGE_TEMPLATES.get(content_key, FALLBACK_STATUS_MESSAGE)
-    return template.format_map(context)
+def _sample_action_date() -> str:
+    return timezone.localtime(
+        timezone.now(), timezone.get_default_timezone()
+    ).strftime("%d %b %Y, %H:%M %Z")
 
 
 SUPPORTED_PLACEHOLDERS = {
@@ -87,7 +29,7 @@ SUPPORTED_PLACEHOLDERS = {
     },
     "action_date": {
         "description": "Date and time of the event / workflow action",
-        "sample": "18 Dec 2026, 19:01 UTC",
+        "sample": _sample_action_date(),
         "required": False,
     },
     "new_status": {
@@ -96,11 +38,6 @@ SUPPORTED_PLACEHOLDERS = {
         "required": False,
     },
 
-    "status_message": {
-        "description": "Automatically filled from the request status",
-        "sample": "Your request REQ-2026-0001 for Transcript Certificate has been submitted successfully on 18 Dec 2026, 19:01 UTC.",
-        "required": True,
-    },
     "previous_status": {
         "description": "Application status before the current transition",
         "sample": "Submitted",
@@ -126,4 +63,6 @@ SUPPORTED_PLACEHOLDERS = {
 
 def get_sample_context() -> dict[str, str]:
     """Return dictionary of sample values for template preview and testing."""
-    return {k: v["sample"] for k, v in SUPPORTED_PLACEHOLDERS.items()}
+    sample_context = {k: v["sample"] for k, v in SUPPORTED_PLACEHOLDERS.items()}
+    sample_context["action_date"] = _sample_action_date()
+    return sample_context

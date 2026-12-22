@@ -21,8 +21,12 @@ from apps.workflow.constants import (
 
 from .email_dispatcher import send_email
 from .recipient_resolver import ResolvedRecipient, resolve_request_recipient
-from .constants import get_status_message
-from .template_renderer import render_email
+from .template_renderer import (
+    WORKFLOW_FOOTER,
+    WORKFLOW_GREETING,
+    extract_workflow_section,
+    render_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +130,7 @@ def dispatch_notification(
 
         template = get_workflow_template(content_key)
         if template is None:
-            logger.error(
+            logger.warning(
                 "Email skipped: no active EMAIL template exists request_number=%s content_key=%s template_name=%s",
                 request_number,
                 content_key,
@@ -152,10 +156,33 @@ def dispatch_notification(
             document=document,
             action_at=action_at,
         )
-        context["status_message"] = get_status_message(content_key, context)
+        try:
+            section = extract_workflow_section(
+                template.template_body, content_key, require_all=False
+            )
+        except ValidationError as exc:
+            logger.warning(
+                "Email skipped: invalid workflow sections request_number=%s content_key=%s error=%s",
+                request_number,
+                content_key,
+                exc,
+            )
+            return False
+        if section is None:
+            logger.warning(
+                "Email skipped: workflow section is missing request_number=%s content_key=%s template_id=%s",
+                request_number,
+                content_key,
+                template.pk,
+            )
+            return False
         subject, html_content, text_content = render_email(
-            subject_template=template.subject,
-            body_template=template.template_body,
+            subject_template=section["subject"],
+            body_template=(
+                f"{WORKFLOW_GREETING}\n"
+                f"{section['content']}\n"
+                f"{WORKFLOW_FOOTER}"
+            ),
             context=context,
         )
 

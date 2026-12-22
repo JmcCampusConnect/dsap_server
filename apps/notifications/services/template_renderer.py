@@ -14,9 +14,20 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
 from django.utils.html import escape
 
-from .constants import SUPPORTED_PLACEHOLDERS, get_sample_context, get_status_message
+from apps.workflow.constants import NotificationContentKeys
+
+from .constants import SUPPORTED_PLACEHOLDERS, get_sample_context
 
 PLACEHOLDER_PATTERN = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+WORKFLOW_MARKER_PATTERN = re.compile(r"<p>\[\[([A-Z_]+)\]\]</p>")
+WORKFLOW_GREETING = "<p>Dear {student_name},</p>"
+WORKFLOW_FOOTER = (
+    "<p>Remarks: {remarks}</p>\n"
+    "<p>Current status: {new_status}</p>\n"
+    "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
+    "<p>Regards,<br/>Controller of Examinations</p>"
+)
+WORKFLOW_STATUSES = tuple(NotificationContentKeys.all())
 
 ALLOWED_TAGS = {
     "p", "br", "hr", "strong", "b", "em", "i", "u", "s",
@@ -36,6 +47,48 @@ ALLOWED_ATTRIBUTES = {
 }
 
 DISALLOWED_SCHEMES = ("javascript:", "vbscript:", "data:", "file:")
+
+
+class TemplateTagValidator(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.errors: list[str] = []
+        self.stack: list[str] = []
+        self.anchor_attributes: list[list[tuple[str, str | None]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
+        tag = tag.lower()
+        if tag == "a":
+            self.anchor_attributes.append(attrs)
+        if tag not in {"p", "br", "a"}:
+            self.errors.append(f"Tag <{tag}> is not allowed.")
+            return
+        if tag != "br":
+            self.stack.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]):
+        self.handle_starttag(tag, attrs)
+        if tag.lower() != "br" and self.stack:
+            self.stack.pop()
+
+    def handle_endtag(self, tag: str):
+        tag = tag.lower()
+        if tag == "br":
+            self.errors.append("The <br> tag cannot have a closing tag.")
+        elif not self.stack or self.stack[-1] != tag:
+            self.errors.append(f"Unexpected closing tag </{tag}>.")
+        else:
+            self.stack.pop()
+
+
+def validate_template_tags(template_body: str) -> None:
+    parser = TemplateTagValidator()
+    parser.feed(template_body or "")
+    parser.close()
+    if parser.stack:
+        parser.errors.append(f"Unclosed tag <{parser.stack[-1]}>.")
+    if parser.errors:
+        raise ValidationError(parser.errors)
 
 
 class HTMLSanitizer(HTMLParser):
@@ -205,6 +258,126 @@ def validate_template_content(subject: str, template_body: str) -> None:
     if not template_body or not template_body.strip():
         raise ValidationError("Template body cannot be empty.")
     validate_placeholders(template_body, field_name="template_body")
+    validate_template_tags(template_body)
+
+
+def _nonempty_template_text(value: str) -> bool:
+    text = re.sub(r"<br\s*/?>", "", value, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]*>", "", text)
+    text = PLACEHOLDER_PATTERN.sub("placeholder", text)
+    return bool(unescape(text).strip())
+
+
+def parse_workflow_sections(
+    template_body: str,
+    *,
+    require_all: bool = True,
+) -> dict[str, dict[str, str]]:
+    """Extract status sections from the fixed workflow email layout."""
+    body = (template_body or "").strip()
+    if not body.startswith(WORKFLOW_GREETING) or not body.endswith(WORKFLOW_FOOTER):
+        raise ValidationError("Workflow greeting and footer must remain unchanged.")
+
+    raw_markers = re.findall(r"\[\[.*?\]\]", body)
+    marker_matches = list(WORKFLOW_MARKER_PATTERN.finditer(body))
+    if len(raw_markers) != len(marker_matches):
+        raise ValidationError("Each workflow status marker must be in its own paragraph.")
+
+    found_statuses = [match.group(1) for match in marker_matches]
+    duplicates = sorted(
+        status for status in set(found_statuses) if found_statuses.count(status) > 1
+    )
+    unknown = sorted(set(found_statuses) - set(WORKFLOW_STATUSES))
+    if duplicates:
+        raise ValidationError(
+            f"Workflow status sections are duplicated: {', '.join(duplicates)}."
+        )
+    if unknown:
+        raise ValidationError(
+            f"Unsupported workflow status markers: {', '.join(unknown)}."
+        )
+    if require_all:
+        missing = [status for status in WORKFLOW_STATUSES if status not in found_statuses]
+        if missing:
+            raise ValidationError(
+                f"Workflow status sections are missing: {', '.join(missing)}."
+            )
+
+    sections: dict[str, dict[str, str]] = {}
+    for index, marker in enumerate(marker_matches):
+        end = (
+            marker_matches[index + 1].start()
+            if index + 1 < len(marker_matches)
+            else len(body) - len(WORKFLOW_FOOTER)
+        )
+        section_text = body[marker.end() : end]
+        parsed = re.fullmatch(
+            r"\s*<p>Subject:\s*(.*?)</p>\s*((?:<p>.*?</p>\s*)+)",
+            section_text,
+            flags=re.DOTALL,
+        )
+        if parsed is None:
+            raise ValidationError(
+                f"The {marker.group(1)} section must contain a subject and message."
+            )
+
+        subject = parsed.group(1).strip()
+        content = parsed.group(2).strip()
+        validate_subject(subject)
+        if len(subject) > 200:
+            raise ValidationError(
+                f"The {marker.group(1)} section subject cannot exceed 200 characters."
+            )
+        if not any(
+            _nonempty_template_text(paragraph)
+            for paragraph in re.findall(r"<p>(.*?)</p>", content, flags=re.DOTALL)
+        ):
+            raise ValidationError(
+                f"The {marker.group(1)} section message cannot be empty."
+            )
+        sections[marker.group(1)] = {"subject": subject, "content": content}
+
+    return sections
+
+
+def validate_workflow_template(template_body: str) -> None:
+    parser = TemplateTagValidator()
+    parser.feed(template_body or "")
+    parser.close()
+    if parser.stack:
+        parser.errors.append(f"Unclosed tag <{parser.stack[-1]}>.")
+    if parser.errors:
+        raise ValidationError(parser.errors)
+    for attrs in parser.anchor_attributes:
+        if len(attrs) != 1 or attrs[0][0].lower() != "href":
+            raise ValidationError(
+                "Workflow links may only have an href attribute."
+            )
+        if attrs[0][1] != "{portal_url}":
+            raise ValidationError("Workflow link href must be {portal_url}.")
+    required = {"student_name", "new_status", "portal_url"}
+    missing = required - extract_placeholders(template_body)
+    if missing:
+        raise ValidationError(
+            "Workflow body is missing required placeholders: "
+            + ", ".join(f"{{{name}}}" for name in sorted(missing))
+            + "."
+        )
+    parse_workflow_sections(template_body)
+
+
+def extract_workflow_section(
+    template_body: str,
+    status: str,
+    *,
+    require_all: bool = False,
+) -> dict[str, str] | None:
+    sections = parse_workflow_sections(template_body, require_all=require_all)
+    return sections.get(status)
+
+
+def _normalize_status(status: str) -> str:
+    return str(status or "").strip().upper().replace(" ", "_")
 
 
 def _plain_and_html_contexts(context: dict[str, Any] | None):
@@ -259,7 +432,7 @@ def render_email(
     plain_ctx, html_ctx = _plain_and_html_contexts(context)
 
     rendered_subject = PLACEHOLDER_PATTERN.sub(
-        lambda m: plain_ctx.get(m.group(1), ""), subject_template
+        lambda m: plain_ctx.get(m.group(1), ""), unescape(subject_template)
     ).strip()
     rendered_subject = re.sub(r"[\r\n]+", " ", rendered_subject).strip()
 
@@ -279,13 +452,26 @@ def preview_template(
     subject_template: str,
     body_template: str,
     custom_context: dict[str, Any] | None = None,
+    workflow: bool = False,
 ) -> dict[str, str]:
     """Preview a template with sample context and optional placeholder overrides."""
     merged_ctx = get_sample_context()
     if custom_context:
         merged_ctx.update({k: str(v) for k, v in custom_context.items() if v is not None})
-    content_key = str(merged_ctx.get("new_status") or "SUBMITTED").upper().replace(" ", "_")
-    merged_ctx["status_message"] = get_status_message(content_key, merged_ctx)
+    if workflow or "[[" in (body_template or ""):
+        status_value = merged_ctx.get("new_status", "")
+        if not status_value.strip():
+            raise ValidationError("Preview workflow status cannot be empty.")
+        status = _normalize_status(status_value)
+        section = extract_workflow_section(
+            body_template, status, require_all=True
+        )
+        if section is None:
+            raise ValidationError(f"No workflow section exists for {status}.")
+        body_template = (
+            f"{WORKFLOW_GREETING}\n{section['content']}\n{WORKFLOW_FOOTER}"
+        )
+        subject_template = section["subject"]
 
     subj, html_body, text_body = render_email(
         subject_template=subject_template,

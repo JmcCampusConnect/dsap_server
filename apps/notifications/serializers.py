@@ -10,10 +10,11 @@ from apps.workflow.constants import NotificationTemplateNames
 from .models import NotificationTemplate
 from .services import (
     SUPPORTED_PLACEHOLDERS,
-    sanitize_html,
     validate_placeholders,
     validate_subject,
+    validate_template_tags,
     validate_template_content,
+    validate_workflow_template,
 )
 
 
@@ -41,6 +42,12 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at", "updated_at"]
 
     def validate_subject(self, value):
+        if (
+            getattr(self.instance, "name", "")
+            == NotificationTemplateNames.WORKFLOW
+            or self.initial_data.get("name") == NotificationTemplateNames.WORKFLOW
+        ):
+            return value
         validate_subject(value)
         return value
 
@@ -56,8 +63,12 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
         return value
 
     def validate_template_body(self, value):
-        validate_placeholders(value, field_name="template_body")
-        return sanitize_html(value)
+        try:
+            validate_placeholders(value, field_name="template_body")
+            validate_template_tags(value)
+        except DjangoValidationError as exc:
+            _raise_serializer_validation(exc)
+        return value
 
     def validate(self, attrs):
         # channel is forced to EMAIL regardless of client input.
@@ -65,15 +76,28 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
 
         subject = attrs.get("subject", getattr(self.instance, "subject", ""))
         body = attrs.get("template_body", getattr(self.instance, "template_body", ""))
+        template_name = attrs.get("name", getattr(self.instance, "name", ""))
+        is_workflow = (
+            template_name == NotificationTemplateNames.WORKFLOW
+            or getattr(self.instance, "name", "")
+            == NotificationTemplateNames.WORKFLOW
+        )
         try:
-            validate_template_content(subject, body)
+            if is_workflow:
+                if not body or not body.strip():
+                    raise DjangoValidationError("Template body cannot be empty.")
+                validate_placeholders(body, field_name="template_body")
+                validate_template_tags(body)
+                validate_workflow_template(body)
+            else:
+                validate_template_content(subject, body)
         except DjangoValidationError as exc:
             _raise_serializer_validation(exc)
         return attrs
 
 
 class NotificationTemplatePreviewSerializer(serializers.Serializer):
-    subject = serializers.CharField(required=False, allow_blank=False, max_length=200)
+    subject = serializers.CharField(required=False, allow_blank=True, max_length=200)
     template_body = serializers.CharField(required=False, allow_blank=False)
     context = serializers.DictField(
         child=serializers.CharField(allow_blank=True),
