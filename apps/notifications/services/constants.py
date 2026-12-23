@@ -2,13 +2,23 @@
 Central Registry of Notification Placeholders and Sample Context.
 """
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from django.utils import timezone
 
 
-def _sample_action_date() -> str:
-    return timezone.localtime(
-        timezone.now(), timezone.get_default_timezone()
-    ).strftime("%d %b %Y, %H:%M %Z")
+ACTION_TIMEZONE = ZoneInfo("Asia/Kolkata")
+
+
+def format_action_date(value: datetime | None = None) -> str:
+    """Format action timestamps consistently in India Standard Time."""
+    value = value or timezone.now()
+    if timezone.is_naive(value):
+        value = timezone.make_aware(value, timezone.get_default_timezone())
+    return timezone.localtime(value, ACTION_TIMEZONE).strftime(
+        "%d %b %Y, %H:%M %Z"
+    )
 
 
 SUPPORTED_PLACEHOLDERS = {
@@ -29,7 +39,7 @@ SUPPORTED_PLACEHOLDERS = {
     },
     "action_date": {
         "description": "Date and time of the event / workflow action",
-        "sample": _sample_action_date(),
+        "sample": format_action_date(),
         "required": False,
     },
     "new_status": {
@@ -64,5 +74,5 @@ SUPPORTED_PLACEHOLDERS = {
 def get_sample_context() -> dict[str, str]:
     """Return dictionary of sample values for template preview and testing."""
     sample_context = {k: v["sample"] for k, v in SUPPORTED_PLACEHOLDERS.items()}
-    sample_context["action_date"] = _sample_action_date()
+    sample_context["action_date"] = format_action_date()
     return sample_context

@@ -19,6 +19,7 @@ from apps.workflow.constants import (
     NotificationContentKeys,
 )
 
+from .constants import format_action_date
 from .email_dispatcher import send_email
 from .recipient_resolver import ResolvedRecipient, resolve_request_recipient
 from .template_renderer import (
@@ -75,9 +76,6 @@ def build_event_context(
 ) -> dict[str, str]:
     """Build the placeholder context for one dispatch."""
     action_at = action_at or timezone.now()
-    if timezone.is_naive(action_at):
-        action_at = timezone.make_aware(action_at, timezone.get_default_timezone())
-    local_action_at = timezone.localtime(action_at, timezone.get_default_timezone())
     frontend_base = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
     if request_obj is not None and getattr(request_obj, "id", None):
         portal_url = f"{frontend_base}/requests/my/{request_obj.id}"
@@ -95,7 +93,7 @@ def build_event_context(
         "previous_status": str(previous_status or ""),
         "new_status": str(getattr(request_obj, "current_status", "") or ""),
         "remarks": str(remarks or ""),
-        "action_date": local_action_at.strftime("%d %b %Y, %H:%M %Z"),
+        "action_date": format_action_date(action_at),
         "document_name": _document_name(document),
         "portal_url": portal_url,
     }
