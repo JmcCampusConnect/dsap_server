@@ -17,8 +17,8 @@ def format_action_date(value: datetime | None = None) -> str:
     if timezone.is_naive(value):
         value = timezone.make_aware(value, timezone.get_default_timezone())
     return timezone.localtime(value, ACTION_TIMEZONE).strftime(
-        "%d %b %Y, %H:%M %Z"
-    )
+        "%d %b %Y, %H:%M"
+    ) + " IST"
 
 
 SUPPORTED_PLACEHOLDERS = {

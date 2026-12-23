@@ -453,6 +453,7 @@ def preview_template(
     body_template: str,
     custom_context: dict[str, Any] | None = None,
     workflow: bool = False,
+    is_sample: bool = True,
 ) -> dict[str, str]:
     """Preview a template with sample context and optional placeholder overrides."""
     merged_ctx = get_sample_context()
@@ -479,8 +480,14 @@ def preview_template(
         context=merged_ctx,
         sanitize=True,
     )
+    if is_sample:
+        sample_note = "Sample data preview - not a real request."
+        subj = f"[SAMPLE] {subj}"
+        html_body = f'<p><em>{sample_note}</em></p>\n{html_body}'
+        text_body = f"{sample_note}\n\n{text_body}"
     return {
         "subject": subj,
         "html": html_body,
         "text": text_body,
+        "is_sample": is_sample,
     }
