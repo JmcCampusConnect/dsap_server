@@ -43,6 +43,7 @@ def send_workflow_notification(
             remarks=remarks or "",
             previous_status=previous_status,
             document=document,
+            action_at=history_obj.action_at if history_obj else None,
         )
     except Exception as exc:
         logger.exception(

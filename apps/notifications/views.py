@@ -4,8 +4,9 @@ Protected with IsAuthenticated and IsSystemAdmin permissions.
 Audit logging integrated for all administrative modifications.
 """
 
+from django.apps import apps as django_apps
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -13,11 +14,7 @@ from rest_framework.response import Response
 
 from apps.accounts.permissions import IsSystemAdmin
 from apps.audit.models import AuditLog
-from apps.workflow.constants import (
-    DEFAULT_STATUS_MESSAGES,
-    NotificationContentKeys,
-    NotificationTemplateNames,
-)
+from apps.workflow.constants import NotificationTemplateNames
 from common.pagination import StandardPagination
 
 from .models import NotificationChannels, NotificationTemplate
@@ -25,32 +22,52 @@ from .serializers import (
     NotificationTemplatePreviewSerializer,
     NotificationTemplateSerializer,
 )
-from .services import SUPPORTED_PLACEHOLDERS, get_sample_context, preview_template
-
+from .services import (
+    SUPPORTED_PLACEHOLDERS,
+    build_event_context,
+    get_sample_context,
+    preview_template,
+    resolve_request_recipient,
+)
 
 def _placeholder_entries():
-    return [
-        {
-            "key": key,
-            "token": f"{{{key}}}",
-            "description": info["description"],
-            "sample": info["sample"],
-            "required": info["required"],
-        }
-        for key, info in SUPPORTED_PLACEHOLDERS.items()
-    ]
+    sample_context = get_sample_context()
+    visible_placeholders = (
+        "student_name",
+        "request_number",
+        "service_name",
+        "action_date",
+        "new_status",
+        "previous_status",
+        "document_name",
+        "remarks",
+        "portal_url",
+    )
+    entries = []
+    for key in visible_placeholders:
+        info = SUPPORTED_PLACEHOLDERS.get(key)
+        if info is not None:
+            entries.append(
+                {
+                    "key": key,
+                    "token": f"{{{key}}}",
+                    "description": info["description"],
+                    "sample": sample_context.get(key, info["sample"]),
+                    "required": info["required"],
+                }
+            )
+    return entries
 
 
-def _content_key_entries():
-    return [
-        {"key": key, "label": NotificationContentKeys.label_for(key)}
-        for key in NotificationContentKeys.all()
-    ]
-
-
-class NotificationTemplateViewSet(viewsets.ModelViewSet):
+class NotificationTemplateViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
     """
-    Full CRUD for administrator-managed email templates.
+    Read, update, and delete administrator-managed email templates.
     Strictly protected for SYSTEM_ADMIN role.
     """
 
@@ -69,41 +86,22 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
     def options(self, request):
         return Response(
             {
-                "content_keys": _content_key_entries(),
                 "template_names": list(NotificationTemplateNames.all()),
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
-                "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             }
         )
 
     @action(detail=False, methods=["get"], url_path="placeholders")
     def placeholders(self, request):
-        """List supported placeholders, sample data, and content keys."""
+        """List supported placeholders and sample data."""
         return Response(
             {
                 "placeholders": _placeholder_entries(),
                 "sample_context": get_sample_context(),
-                "content_keys": _content_key_entries(),
                 "template_names": list(NotificationTemplateNames.all()),
-                "default_status_messages": dict(DEFAULT_STATUS_MESSAGES),
             },
             status=status.HTTP_200_OK,
-        )
-
-    def perform_create(self, serializer):
-        instance = serializer.save(channel=NotificationChannels.EMAIL)
-        AuditLog.log(
-            request=self.request,
-            action="CREATE",
-            obj=instance,
-            object_repr=f"NotificationTemplate {instance.name or instance.id}",
-            changes={
-                "name": instance.name,
-                "channel": instance.channel,
-                "subject": instance.subject,
-                "is_active": instance.is_active,
-            },
         )
 
     def perform_update(self, serializer):
@@ -113,7 +111,6 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
             "description",
             "subject",
             "template_body",
-            "status_messages",
             "is_active",
         )
         old_values = {k: getattr(old_instance, k) for k in tracked}
@@ -147,10 +144,12 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="preview")
     def preview(self, request, pk=None):
-        """Preview rendered subject/HTML/text with sample data.
+        """Preview rendered subject/HTML/text.
 
-        Accepts unsaved subject/template_body/status_messages and a
-        `status_key` selecting the status text. Sends nothing.
+        Uses values from a real matching request when one exists; otherwise
+        falls back to sample data and labels the preview as sample.
+        Accepts unsaved subject/template_body and optional placeholder
+        overrides. Sends nothing.
         """
         template = self.get_object()
         serializer = NotificationTemplatePreviewSerializer(data=request.data)
@@ -158,18 +157,40 @@ class NotificationTemplateViewSet(viewsets.ModelViewSet):
         custom_context = serializer.validated_data.get("context", {})
         subject = serializer.validated_data.get("subject", template.subject)
         body = serializer.validated_data.get("template_body", template.template_body)
-        status_messages = serializer.validated_data.get(
-            "status_messages", template.status_messages or {}
-        )
-        status_key = serializer.validated_data.get("status_key")
-
+        is_sample = True
+        if not custom_context:
+            request_model = django_apps.get_model("requests", "Request")
+            template_name = template.name
+            query = (
+                request_model.objects
+                .exclude(current_status="DRAFT")
+                .select_related("student_id__user_id", "service_id")
+                .order_by("-updated_at")
+            )
+            if template_name == NotificationTemplateNames.WORKFLOW:
+                sample_request = query.first()
+            else:
+                status_filters = {
+                    NotificationTemplateNames.STUDENT_SUBMISSION: {"PAYMENT_PENDING"},
+                    NotificationTemplateNames.PAYMENT_VERIFICATION: {"VERIFIED", "PROCESSING"},
+                    NotificationTemplateNames.PAYMENT_RECORD_ISSUE: {"PAYMENT_ISSUE"},
+                    NotificationTemplateNames.DOCUMENT_REJECTION: {"RETURNED"},
+                    NotificationTemplateNames.STUDENT_RESUBMISSION: {"SUBMITTED", "VERIFIED"},
+                    NotificationTemplateNames.DEPARTMENT_FORM_RETURN: {"RETURNED"},
+                }
+                statuses = status_filters.get(template_name)
+                sample_request = query.filter(current_status__in=statuses).first() if statuses else None
+            if sample_request is not None:
+                recipient = resolve_request_recipient(sample_request)
+                custom_context = build_event_context(sample_request, recipient)
+                is_sample = False
         try:
             rendered = preview_template(
                 subject_template=subject,
                 body_template=body,
                 custom_context=custom_context,
-                status_messages=status_messages,
-                status_key=status_key,
+                workflow=template.name == NotificationTemplateNames.WORKFLOW,
+                is_sample=is_sample,
             )
             return Response(rendered, status=status.HTTP_200_OK)
         except DjangoValidationError as exc:
