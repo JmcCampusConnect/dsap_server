@@ -10,9 +10,9 @@ logger = logging.getLogger(__name__)
 STUDENT_SUBMISSION_BODY = (
     "<p>Dear {student_name},</p>\n"
     "<p>Your request {request_number} for {service_name} has been received on {action_date}.</p>\n"
-    "<p>If a payment is applicable, your request is now pending payment verification. Please complete the payment and submit the challan to the department office.</p>\n"
+    "<p>Please visit {dept_office} to collect the payment challan and complete the payment. Your application will be processed once the payment is completed and verified.</p>\n"
     "<p>Remarks: {remarks}</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -21,7 +21,7 @@ PAYMENT_VERIFICATION_BODY = (
     "<p>Dear {student_name},</p>\n"
     "<p>The payment for your request {request_number} for {service_name} has been verified on {action_date}.</p>\n"
     "<p>Remarks: {remarks}</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -31,7 +31,7 @@ PAYMENT_RECORD_ISSUE_BODY = (
     "<p>We could not verify the payment for your request {request_number} for {service_name} on {action_date}.</p>\n"
     "<p>Reason: {remarks}</p>\n"
     "<p>Please contact the department office to resolve this payment issue.</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -41,7 +41,7 @@ DOCUMENT_REJECTION_BODY = (
     "<p>The document {document_name} submitted for your request {request_number} ({service_name}) requires correction.</p>\n"
     "<p>Reason: {remarks}</p>\n"
     "<p>Please update the document on the student portal and resubmit your application.</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -50,7 +50,7 @@ STUDENT_RESUBMISSION_BODY = (
     "<p>Dear {student_name},</p>\n"
     "<p>Your request {request_number} for {service_name} has been resubmitted on {action_date} and is now back in the verification queue.</p>\n"
     "<p>Remarks: {remarks}</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -60,7 +60,7 @@ DEPARTMENT_FORM_RETURN_BODY = (
     "<p>Your request {request_number} for {service_name} has been returned for correction.</p>\n"
     "<p>Reason: {remarks}</p>\n"
     "<p>Please update the details on the student portal and resubmit your application.</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -104,7 +104,7 @@ WORKFLOW_BODY = (
     "<p>Subject: Document issued - {request_number}</p>\n"
     "<p>The document for your request {request_number} ({service_name}) has been issued.</p>\n"
     "<p>Remarks: {remarks}</p>\n"
-    "<p>Current status: {new_status}</p>\n"
+    "<p>Current Status: {new_status}</p>\n"
     "<p>Track your request: <a href=\"{portal_url}\">{portal_url}</a></p>\n"
     "<p>Regards,<br/>Controller of Examinations</p>"
 )
@@ -113,47 +113,46 @@ DEFAULT_TEMPLATES = (
     {
         "name": NotificationTemplateNames.STUDENT_SUBMISSION,
         "description": "Sent when a student submits an application or payment becomes pending.",
-        "subject": "Application received - {request_number}",
+        "subject": "Application Received - {request_number}",
         "template_body": STUDENT_SUBMISSION_BODY,
     },
     {
         "name": NotificationTemplateNames.PAYMENT_VERIFICATION,
         "description": "Sent after staff verify and confirm an offline payment.",
-        "subject": "Payment verified - {request_number}",
+        "subject": "Payment Verified - {request_number}",
         "template_body": PAYMENT_VERIFICATION_BODY,
     },
     {
         "name": NotificationTemplateNames.PAYMENT_RECORD_ISSUE,
         "description": "Sent when staff identify an issue with a payment record.",
-        "subject": "Payment issue - {request_number}",
+        "subject": "Payment Issue - {request_number}",
         "template_body": PAYMENT_RECORD_ISSUE_BODY,
     },
     {
         "name": NotificationTemplateNames.DOCUMENT_REJECTION,
         "description": "Sent when a submitted document is rejected and needs correction.",
-        "subject": "Document correction required - {request_number}",
+        "subject": "Document Correction Required - {request_number}",
         "template_body": DOCUMENT_REJECTION_BODY,
     },
     {
         "name": NotificationTemplateNames.STUDENT_RESUBMISSION,
         "description": "Sent when a student resubmits an application after making corrections.",
-        "subject": "Application resubmitted - {request_number}",
+        "subject": "Application Resubmitted - {request_number}",
         "template_body": STUDENT_RESUBMISSION_BODY,
     },
     {
         "name": NotificationTemplateNames.DEPARTMENT_FORM_RETURN,
         "description": "Sent when the department returns an application for correction.",
-        "subject": "Application returned - {request_number}",
+        "subject": "Application Returned - {request_number}",
         "template_body": DEPARTMENT_FORM_RETURN_BODY,
     },
     {
         "name": NotificationTemplateNames.WORKFLOW,
-        "description": "Shared email layout for workflow status notifications.",
-        "subject": "Update on your request {request_number} - {new_status}",
+        "description": "Shared email layout for workflow Status notifications.",
+        "subject": "Update On Your Request {request_number} - {new_status}",
         "template_body": WORKFLOW_BODY,
     },
 )
-
 
 def _template_values(template: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -167,6 +166,7 @@ def _template_values(template: dict[str, Any]) -> dict[str, Any]:
 
 
 def run() -> dict[str, Any]:
+
     """Create missing default templates for each canonical unique name."""
     print("\nSeeding notification templates by name...\n")
 
