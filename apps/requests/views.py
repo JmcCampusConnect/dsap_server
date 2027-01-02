@@ -1,15 +1,9 @@
 import hashlib
-import mimetypes
-import uuid
-from pathlib import Path
 
-from django.core.files.base import ContentFile
-from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
 from django.utils.dateparse import parse_date
-from django.http import FileResponse
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -20,6 +14,13 @@ from rest_framework.response import Response
 from apps.accounts.role_constants import Roles
 from common.pagination import StandardPagination
 from apps.documents.models import Document
+from apps.documents.services import (
+    build_document_file_response,
+    collect_document_storage_paths,
+    delete_document_files,
+    delete_stored_file,
+    save_request_document_file,
+)
 from apps.payments.models import Payment, PaymentStatuses
 from apps.payments.serializers import PaymentDetailSerializer
 from apps.payments.services import submit_request
@@ -251,38 +252,9 @@ class MyRequestViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def _document_file_response(self, request_obj, doc_id, *, as_attachment):
-        try:
-            document = Document.objects.get(pk=doc_id, request_id=request_obj)
-        except Document.DoesNotExist:
-            return Response(
-                {'detail': 'Document not found for this request.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        if not document.file_path or not default_storage.exists(document.file_path):
-            return Response(
-                {'detail': 'Document file is unavailable.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        try:
-            file_obj = default_storage.open(document.file_path, 'rb')
-        except FileNotFoundError:
-            return Response(
-                {'detail': 'Document file is unavailable.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        filename = Path(document.file_path).name
-        content_type = mimetypes.guess_type(filename)[0] or 'application/octet-stream'
-        response = FileResponse(
-            file_obj,
-            as_attachment=as_attachment,
-            filename=filename,
-            content_type=content_type,
+        return build_document_file_response(
+            request_obj, doc_id, as_attachment=as_attachment
         )
-        response['X-Content-Type-Options'] = 'nosniff'
-        return response
 
     @action(detail=True, methods=['get'], url_path=r'documents/(?P<doc_id>[0-9]+)/view')
     def view_document(self, request, pk=None, doc_id=None):
@@ -320,16 +292,6 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
 
     def _serialize_detail(self, request_obj):
         return MyRequestDetailSerializer(request_obj, context={'request': self.request}).data
-
-    @staticmethod
-    def _delete_stored_file(path):
-        """Best-effort physical file removal; never raises."""
-        if not path:
-            return
-        try:
-            default_storage.delete(path)
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------
     # POST /api/requests/
@@ -603,18 +565,19 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
 
         content = upload.read()
         file_hash = hashlib.sha256(content).hexdigest()
+        file_path = save_request_document_file(request_obj, upload.name, content)
 
-        extension = Path(upload.name).suffix.lower()
-        stored_name = f"requests/{request_obj.id}/{uuid.uuid4().hex}{extension}"
-        file_path = default_storage.save(stored_name, ContentFile(content))
-
-        document = Document.objects.create(
-            request_id=request_obj,
-            service_document_id=service_document,
-            file_path=file_path,
-            file_hash=file_hash,
-            verification_status='PENDING',
-        )
+        try:
+            document = Document.objects.create(
+                request_id=request_obj,
+                service_document_id=service_document,
+                file_path=file_path,
+                file_hash=file_hash,
+                verification_status='PENDING',
+            )
+        except Exception:
+            delete_stored_file(file_path)
+            raise
 
         return Response(
             RequestDocumentSerializer(document).data,
@@ -647,11 +610,8 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
 
         content = upload.read()
         file_hash = hashlib.sha256(content).hexdigest()
-        extension = Path(upload.name).suffix.lower()
-        stored_name = f"requests/{request_obj.id}/{uuid.uuid4().hex}{extension}"
 
         new_path = None
-        old_path = None
         new_document = None
         try:
             with transaction.atomic():
@@ -673,13 +633,16 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
                     )
 
                 service_document = document.service_document_id
-                old_path = document.file_path
+                document.request_id = locked_request
+                old_paths = collect_document_storage_paths(document)
 
                 # Store the new file first, then swap the DB record.
-                new_path = default_storage.save(stored_name, ContentFile(content))
+                new_path = save_request_document_file(
+                    locked_request, upload.name, content
+                )
                 document.delete()
                 new_document = Document.objects.create(
-                    request_id=request_obj,
+                    request_id=locked_request,
                     service_document_id=service_document,
                     file_path=new_path,
                     file_hash=file_hash,
@@ -687,12 +650,14 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
                 )
 
                 # Remove the old physical file only once the commit succeeds.
-                transaction.on_commit(lambda: self._delete_stored_file(old_path))
+                transaction.on_commit(
+                    lambda paths=old_paths: [delete_stored_file(p) for p in paths]
+                )
         except Exception:
             # Roll back the DB changes and discard the freshly stored file so
             # the previous document (and its file) is never lost.
             if new_path:
-                self._delete_stored_file(new_path)
+                delete_stored_file(new_path)
             return Response(
                 {'detail': 'Could not replace the document. Please try again.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -725,11 +690,8 @@ class StudentRequestViewSet(viewsets.GenericViewSet):
             return Response(status=status.HTTP_404_NOT_FOUND)
 
         # Remove the physical file; a storage failure must not block the DB cleanup
-        if document.file_path:
-            try:
-                default_storage.delete(document.file_path)
-            except Exception:
-                pass
+        document.request_id = request_obj
+        delete_document_files(document)
 
         document.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

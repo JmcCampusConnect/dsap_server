@@ -16,13 +16,9 @@ Endpoint summary:
     GET    /api/department-queue/{id}/documents/{doc_id}/download/
 """
 import logging
-import mimetypes
-from pathlib import Path
 
-from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import Count, Q
-from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, status
@@ -34,6 +30,7 @@ from rest_framework.viewsets import GenericViewSet
 
 from apps.accounts.role_constants import Roles
 from apps.documents.models import Document
+from apps.documents.services import build_document_file_response
 from apps.payments.services import PaymentFlowError
 from apps.requests.models import Request
 from apps.services.models import ServiceDocument
@@ -215,38 +212,9 @@ class DeptQueueViewSet(GenericViewSet):
         return req
 
     def _document_file_response(self, request_obj, doc_id, *, as_attachment):
-        try:
-            document = Document.objects.get(pk=doc_id, request_id=request_obj)
-        except Document.DoesNotExist:
-            return Response(
-                {'detail': 'Document not found for this request.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        if not document.file_path or not default_storage.exists(document.file_path):
-            return Response(
-                {'detail': 'Document file is unavailable.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        try:
-            file_obj = default_storage.open(document.file_path, 'rb')
-        except FileNotFoundError:
-            return Response(
-                {'detail': 'Document file is unavailable.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        filename = Path(document.file_path).name
-        content_type = mimetypes.guess_type(filename)[0] or 'application/octet-stream'
-        response = FileResponse(
-            file_obj,
-            as_attachment=as_attachment,
-            filename=filename,
-            content_type=content_type,
+        return build_document_file_response(
+            request_obj, doc_id, as_attachment=as_attachment
         )
-        response['X-Content-Type-Options'] = 'nosniff'
-        return response
 
     def _assert_step_permission(self, request_obj, action_code):
         """
