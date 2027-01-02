@@ -116,18 +116,73 @@ class PerTabAuthTests(TestCase):
         self.assertIn("access_token", second.data)
 
     def test_wrong_password_unknown_user_and_inactive_user_rejected(self):
-        for payload in (
-            {"username": "userA", "password": "wrong"},
-            {"username": "nobody", "password": PASSWORD},
-        ):
-            response = self.anon.post(LOGIN_URL, payload, format="json")
-            self.assertEqual(response.status_code, 401, response.data)
-            self.assertEqual(response.data["code"], "invalid_credentials")
+        wrong_password = self.anon.post(
+            LOGIN_URL, {"username": "userA", "password": "wrong"}, format="json"
+        )
+        self.assertEqual(wrong_password.status_code, 401, wrong_password.data)
+        self.assertEqual(wrong_password.data["detail"], "Incorrect password")
+        self.assertEqual(wrong_password.data["code"], "incorrect_password")
+
+        unknown_user = self.anon.post(
+            LOGIN_URL, {"username": "nobody", "password": PASSWORD}, format="json"
+        )
+        self.assertEqual(unknown_user.status_code, 401, unknown_user.data)
+        self.assertEqual(unknown_user.data["detail"], "Username not found")
+        self.assertEqual(unknown_user.data["code"], "username_not_found")
 
         inactive = make_user("inactiveUser", is_active=False)
         response = login(self.anon, "inactiveUser")
         self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["detail"], "Invalid username or password.")
+        self.assertEqual(response.data["code"], "invalid_credentials")
+
+        inactive_wrong_password = login(
+            self.anon, "inactiveUser", password="wrong"
+        )
+        self.assertEqual(inactive_wrong_password.status_code, 401)
+        self.assertEqual(
+            inactive_wrong_password.data["detail"], "Invalid username or password."
+        )
+        self.assertEqual(
+            inactive_wrong_password.data["code"], "invalid_credentials"
+        )
         self.assertEqual(UserSession.objects.filter(user_id=inactive).count(), 0)
+
+    def test_login_rejects_missing_or_blank_credentials_with_specific_messages(self):
+        cases = (
+            ({}, "Username and password are required"),
+            ({"username": "", "password": PASSWORD}, "Username is required"),
+            ({"username": "   ", "password": PASSWORD}, "Username is required"),
+            ({"username": "userA", "password": ""}, "Password is required"),
+        )
+
+        for payload, expected_message in cases:
+            with self.subTest(payload=payload):
+                response = self.anon.post(LOGIN_URL, payload, format="json")
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(
+                    response.data["non_field_errors"][0], expected_message
+                )
+
+    def test_login_does_not_trim_password(self):
+        role = self.user_a.role_id
+        padded_password_user = User.objects.create(
+            username="paddedPassword",
+            email="padded-password@example.com",
+            password_hash=make_password(" secret123 "),
+            role_id=role,
+        )
+
+        response = self.anon.post(
+            LOGIN_URL,
+            {"username": padded_password_user.username, "password": " secret123 "},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            UserSession.objects.filter(user_id=padded_password_user).count(), 1
+        )
 
     # -- /me -----------------------------------------------------------
     def test_me_restores_each_tabs_own_user(self):

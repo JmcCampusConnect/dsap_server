@@ -115,7 +115,7 @@ Constraints and ordering: unique together on (`code`, `stream`); index on (`type
 | `created_at` | `DateTimeField` | `auto_now_add=True` |
 | `updated_at` | `DateTimeField` | `auto_now=True` |
 
-### `ServiceField` — table `service_field`
+### `ServiceField` — table `service_form_field`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -130,7 +130,7 @@ Constraints and ordering: unique together on (`code`, `stream`); index on (`type
 | `created_at` | `DateTimeField` | `auto_now_add=True` |
 | `updated_at` | `DateTimeField` | `auto_now=True` |
 
-### `ServiceFeeComponent` — table `service_fee_component`
+### `ServiceFeeComponent` — table `service_fee`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -182,7 +182,7 @@ Constraints and behavior: index on (`service_id`, `group_key`); check constraint
 
 Indexes: (`student_id`, `current_status`) and (`service_id`, `current_status`).
 
-### `RequestFieldValue` — table `request_field_value`
+### `RequestFieldValue` — table `request_form_value`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -193,7 +193,7 @@ Indexes: (`student_id`, `current_status`) and (`service_id`, `current_status`).
 | `created_at` | `DateTimeField` | `auto_now_add=True` |
 | `updated_at` | `DateTimeField` | `auto_now=True` |
 
-### `RequestFeeLine` — table `request_fee_line`
+### `RequestFeeLine` — table `request_fee`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -208,7 +208,7 @@ Indexes: (`student_id`, `current_status`) and (`service_id`, `current_status`).
 
 ## Documents (`documents`)
 
-### `Document` — table `document`
+### `Document` — table `request_document`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -224,7 +224,7 @@ Indexes: (`student_id`, `current_status`) and (`service_id`, `current_status`).
 
 ## Workflow (`workflow`)
 
-### `WorkflowStep` — table `workflow_step`
+### `WorkflowStep` — table `service_workflow_step`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -240,7 +240,7 @@ Indexes: (`student_id`, `current_status`) and (`service_id`, `current_status`).
 
 Constraint and ordering: unique together on (`service_id`, `step_order`); ordered by `step_order`, `id`.
 
-### `WorkflowHistory` — table `workflow_history`
+### `WorkflowHistory` — table `request_workflow_history`
 
 | Field | Type | Options / meaning |
 |---|---|---|
@@ -311,7 +311,7 @@ Index: (`payment`, `acted_at`). Conditional uniqueness: non-empty `receipt_numbe
 
 Ordering: `name`, `id`.
 
-### `InAppNotification` — table `in_app_notification`
+### `InAppNotification` — table `notification_log`
 
 | Field | Type | Options / meaning |
 |---|---|---|

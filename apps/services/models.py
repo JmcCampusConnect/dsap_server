@@ -67,7 +67,7 @@ class ServiceField(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = 'service_field'
+        db_table = 'service_form_field'
 
     def __str__(self):
         return self.field_label
@@ -111,7 +111,7 @@ class ServiceFeeComponent(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = 'service_fee_component'
+        db_table = 'service_fee'
         ordering = ['display_order', 'id']
 
     def clean(self):

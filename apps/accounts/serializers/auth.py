@@ -6,32 +6,40 @@ from ..models import User
 
 
 class LoginSerializer(serializers.Serializer):
-    username = serializers.CharField()
-    password = serializers.CharField(write_only=True)
+    username = serializers.CharField(required=False, allow_blank=True)
+    password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, trim_whitespace=False
+    )
     tab_id = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
         username = (attrs.get("username") or "").strip()
         password = attrs.get("password")
 
+        if not username and not password:
+            raise serializers.ValidationError("Username and password are required")
+        if not username:
+            raise serializers.ValidationError("Username is required")
+        if password is None or password == "":
+            raise serializers.ValidationError("Password is required")
+
         queryset = User.objects.select_related("role_id", "service_department_id")
         try:
             user = queryset.get(username__iexact=username)
         except User.DoesNotExist:
-            raise AuthenticationFailed(
-                "Invalid username or password.", code="invalid_credentials"
-            )
+            raise AuthenticationFailed("Username not found", code="username_not_found")
         except User.MultipleObjectsReturned:
             user = queryset.filter(username=username).first()
             if user is None:
-                raise AuthenticationFailed(
-                    "Invalid username or password.", code="invalid_credentials"
-                )
+                raise AuthenticationFailed("Username not found", code="username_not_found")
 
-        if not user.is_active or not check_password(password, user.password_hash):
+        password_matches = check_password(password, user.password_hash)
+        if not user.is_active:
             raise AuthenticationFailed(
                 "Invalid username or password.", code="invalid_credentials"
             )
+        if not password_matches:
+            raise AuthenticationFailed("Incorrect password", code="incorrect_password")
 
         self.user = user
         return attrs

@@ -35,7 +35,7 @@ class Document(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = 'document'
+        db_table = 'request_document'
 
     def __str__(self):
         return self.file_path

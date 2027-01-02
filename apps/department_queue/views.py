@@ -148,6 +148,8 @@ class DeptQueueViewSet(GenericViewSet):
         qs = (
             Request.objects
             .exclude(current_status=RequestStatuses.DRAFT)
+            .exclude(current_status=RequestStatuses.PAYMENT_PENDING)
+            .exclude(current_status=RequestStatuses.PAYMENT_ISSUE)
             .select_related(
                 'student_id',
                 'student_id__academic_department_id',
@@ -195,6 +197,12 @@ class DeptQueueViewSet(GenericViewSet):
         if req.current_status == RequestStatuses.DRAFT:
             from rest_framework.exceptions import NotFound
             raise NotFound({'detail': 'Draft requests are not accessible in the department queue.'})
+        if req.current_status in {
+            RequestStatuses.PAYMENT_PENDING,
+            RequestStatuses.PAYMENT_ISSUE,
+        }:
+            from rest_framework.exceptions import NotFound
+            raise NotFound({'detail': 'Payment-pending requests are not accessible in the department queue.'})
 
         if not self._is_system_admin():
             user_dept_id = self._get_user_dept_id()
@@ -326,6 +334,16 @@ class DeptQueueViewSet(GenericViewSet):
                 qs = qs.filter(service_id=int(service_param))
             else:
                 qs = qs.filter(service_id__code__iexact=service_param)
+
+        # System-admin department filter
+        department_param = request.query_params.get('department', '').strip()
+        if department_param and self._is_system_admin():
+            if department_param.isdigit():
+                qs = qs.filter(service_id__service_department_id=int(department_param))
+            else:
+                qs = qs.filter(
+                    service_id__service_department_id__code__iexact=department_param
+                )
 
         # Apply DRF search and ordering filters
         for backend in self.filter_backends:

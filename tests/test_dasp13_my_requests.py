@@ -1,3 +1,5 @@
+from datetime import datetime, timezone as dt_timezone
+
 from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -96,6 +98,35 @@ class MyRequestsEndpointTestCase(TestCase):
         results = response.data.get("results", response.data)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["request_number"], "REQ-2026-0004")
+
+    def test_submitted_date_filtering(self):
+        self.client.force_authenticate(user=self.student_user_66)
+        requests = list(
+            Request.objects.filter(student_id__user_id=self.student_user_66).order_by("id")[:2]
+        )
+        self.assertEqual(len(requests), 2)
+
+        Request.objects.filter(student_id__user_id=self.student_user_66).update(
+            submitted_at=None
+        )
+        requests[0].submitted_at = datetime(2026, 1, 5, 12, tzinfo=dt_timezone.utc)
+        requests[0].save(update_fields=["submitted_at"])
+        requests[1].submitted_at = datetime(2026, 2, 5, 12, tzinfo=dt_timezone.utc)
+        requests[1].save(update_fields=["submitted_at"])
+
+        response = self.client.get(
+            "/api/requests/my/?submitted_after=2026-01-05&submitted_before=2026-01-05",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data.get("results", response.data)
+        self.assertEqual([item["id"] for item in results], [requests[0].id])
+
+        invalid_response = self.client.get(
+            "/api/requests/my/?submitted_after=not-a-date",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(invalid_response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_request_detail(self):
         self.client.force_authenticate(user=self.student_user_66)

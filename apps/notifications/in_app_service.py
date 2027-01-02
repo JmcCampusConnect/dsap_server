@@ -223,7 +223,10 @@ def schedule_in_app_workflow_notification(
         ),
     }
     message = messages[content_key]
-    if remarks:
+    if (
+        remarks
+        and remarks.casefold() != "offline payment verified."
+    ):
         message = f"{message} Reason: {remarks}"
 
     _schedule_notifications(

@@ -105,6 +105,36 @@ class OfflinePaymentFlowTestCase(TestCase):
         )
         return request, payment
 
+    def create_additional_student(self, username, register_number):
+        user = User.objects.create(
+            username=username,
+            email=f"{username}@example.test",
+            password_hash="not-a-real-password",
+            role_id=self.student_role,
+        )
+        return Student.objects.create(
+            register_number=register_number,
+            name=username,
+            user_id=user,
+            academic_department_id=self.student.academic_department_id,
+            year_of_admission="2024",
+            mobile_number="0000000000",
+        )
+
+    def create_request_with_payment(self, number, student, service):
+        request = Request.objects.create(
+            request_number=number,
+            student_id=student,
+            service_id=service,
+            current_status="DRAFT",
+        )
+        payment = Payment.objects.create(
+            request_id=request,
+            amount=service.base_fee,
+            payment_status=PaymentStatuses.PENDING,
+        )
+        return request, payment
+
     def confirm_data(self, **overrides):
         data = {
             "amount_received": Decimal("125.00"),
@@ -428,7 +458,7 @@ class OfflinePaymentFlowTestCase(TestCase):
             with self.subTest(role=user.role_name):
                 self.client.force_authenticate(user=user)
                 response = self.client.get(
-                    "/api/payments/history/",
+                    f"/api/payments/history/?department={other_department.pk}",
                     HTTP_HOST="localhost",
                 )
                 self.assertEqual(response.status_code, 200)
@@ -465,6 +495,159 @@ class OfflinePaymentFlowTestCase(TestCase):
             {item["request_number"] for item in response.data["results"]},
             {own_request.request_number, other_request.request_number},
         )
+
+    def test_student_department_filter_keeps_requests_and_payments_owned(self):
+        other_department = ServiceDepartment.objects.create(
+            code="PAY-STUDENT-OTHER",
+            name="Other Student Payment Department",
+        )
+        other_service = Service.objects.create(
+            code="PAY-STUDENT-OTHER",
+            name="Other Student Paid Service",
+            service_department_id=other_department,
+            base_fee=Decimal("30.00"),
+        )
+        own_request, _ = self.create_draft(
+            "PAY-STUDENT-DEPT-OWN",
+            service=self.service,
+        )
+        self.create_draft(
+            "PAY-STUDENT-DEPT-OWN-OTHER",
+            service=other_service,
+        )
+        other_student = self.create_additional_student(
+            "payment-history-other-student",
+            "PAY-TEST-002",
+        )
+        self.create_request_with_payment(
+            "PAY-STUDENT-DEPT-FOREIGN",
+            other_student,
+            self.service,
+        )
+
+        self.client.force_authenticate(user=self.student.user_id)
+        filtered_payments = self.client.get(
+            f"/api/payments/history/?department={self.department.pk}",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(filtered_payments.status_code, 200)
+        self.assertEqual(
+            [item["request_number"] for item in filtered_payments.data["results"]],
+            [own_request.request_number],
+        )
+
+        filtered_requests = self.client.get(
+            f"/api/requests/my/?department={self.department.pk}",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(filtered_requests.status_code, 200)
+        self.assertEqual(
+            [item["request_number"] for item in filtered_requests.data["results"]],
+            [own_request.request_number],
+        )
+
+        unfiltered_requests = self.client.get(
+            "/api/requests/my/",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(unfiltered_requests.status_code, 200)
+        self.assertEqual(unfiltered_requests.data["count"], 2)
+
+        invalid_department_requests = self.client.get(
+            "/api/requests/my/?department=not-a-number",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(invalid_department_requests.status_code, 200)
+        self.assertEqual(invalid_department_requests.data["count"], 2)
+
+        invalid_department_payments = self.client.get(
+            "/api/payments/history/?department=not-a-number",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(invalid_department_payments.status_code, 200)
+        self.assertEqual(invalid_department_payments.data["count"], 2)
+    def test_system_admin_department_filter_only_returns_selected_department(self):
+        other_department = ServiceDepartment.objects.create(
+            code="PAY-ADMIN-OTHER",
+            name="Other Admin Payment Department",
+        )
+        other_service = Service.objects.create(
+            code="PAY-ADMIN-OTHER",
+            name="Other Admin Paid Service",
+            service_department_id=other_department,
+            base_fee=Decimal("40.00"),
+        )
+        self.create_draft("PAY-ADMIN-DEPT-OWN", service=self.service)
+        other_request, other_payment = self.create_draft(
+            "PAY-ADMIN-DEPT-OTHER",
+            service=other_service,
+        )
+        other_payment.payment_status = PaymentStatuses.SUCCESS
+        other_payment.save(update_fields=["payment_status"])
+        system_admin_role = Role.objects.create(name="SYSTEM_ADMIN")
+        system_admin = User.objects.create(
+            username="payment-history-filter-admin",
+            email="payment-history-filter-admin@example.test",
+            password_hash="not-a-real-password",
+            role_id=system_admin_role,
+        )
+
+        self.client.force_authenticate(user=system_admin)
+        response = self.client.get(
+            f"/api/payments/history/?department={other_department.pk}"
+            f"&status={PaymentStatuses.SUCCESS}&service={other_service.pk}",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["request_number"] for item in response.data["results"]],
+            [other_request.request_number],
+        )
+
+    def test_payment_history_department_filter_ignores_invalid_and_empty_departments(self):
+        self.create_draft("PAY-INVALID-DEPT-REQUEST")
+        empty_department = ServiceDepartment.objects.create(
+            code="PAY-EMPTY",
+            name="Empty Payment Department",
+        )
+        Service.objects.create(
+            code="PAY-EMPTY",
+            name="Service With No Payments",
+            service_department_id=empty_department,
+            base_fee=Decimal("50.00"),
+        )
+        system_admin_role = Role.objects.create(name="SYSTEM_ADMIN")
+        system_admin = User.objects.create(
+            username="payment-history-invalid-filter-admin",
+            email="payment-history-invalid-filter-admin@example.test",
+            password_hash="not-a-real-password",
+            role_id=system_admin_role,
+        )
+
+        self.client.force_authenticate(user=system_admin)
+        unfiltered = self.client.get(
+            "/api/payments/history/",
+            HTTP_HOST="localhost",
+        )
+        invalid_filter = self.client.get(
+            "/api/payments/history/?department=not-a-number",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(unfiltered.status_code, 200)
+        self.assertEqual(invalid_filter.status_code, 200)
+        self.assertEqual(invalid_filter.data["count"], unfiltered.data["count"])
+        self.assertEqual(
+            [item["request_number"] for item in invalid_filter.data["results"]],
+            [item["request_number"] for item in unfiltered.data["results"]],
+        )
+
+        empty_department_response = self.client.get(
+            f"/api/payments/history/?department={empty_department.pk}",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(empty_department_response.status_code, 200)
+        self.assertEqual(empty_department_response.data["count"], 0)
+        self.assertEqual(empty_department_response.data["results"], [])
 
     def test_payment_history_endpoint_is_read_only(self):
         _, payment = self.create_draft("PAY-HISTORY-READONLY")

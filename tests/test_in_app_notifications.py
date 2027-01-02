@@ -169,6 +169,26 @@ class InAppNotificationTests(TestCase):
             ).exists()
         )
 
+    def test_payment_verified_notification_hides_default_offline_reason(self):
+        history = WorkflowHistory.objects.create(
+            request_id=self.request,
+            action_by_user_id=self.staff_user,
+            action="PAYMENT_CONFIRM",
+            remarks="Offline payment verified.",
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            schedule_in_app_workflow_notification(
+                self.request,
+                "PAYMENT_VERIFIED",
+                history_obj=history,
+            )
+
+        notification = InAppNotification.objects.get(
+            recipient_id=self.student_user,
+        )
+        self.assertNotIn("Reason:", notification.message)
+        self.assertNotIn("Offline payment verified.", notification.message)
+
     def test_category_and_unread_filters(self):
         self.create_notification(
             self.student_user,

@@ -8,7 +8,6 @@ from rest_framework.viewsets import GenericViewSet
 
 from apps.accounts.permissions import CanVerifyPayment
 from apps.accounts.role_constants import Roles
-from apps.requests.models import Request
 from apps.workflow.constants import RequestStatuses
 from common.pagination import StandardPagination
 
@@ -124,6 +123,16 @@ class PaymentViewSet(GenericViewSet):
                 )
         elif role_name != Roles.SYSTEM_ADMIN:
             raise PermissionDenied("You do not have access to payment history.")
+
+        department_id = request.query_params.get("department")
+        if (
+            role_name in (Roles.STUDENT, Roles.SYSTEM_ADMIN)
+            and department_id
+            and department_id.isdigit()
+        ):
+            queryset = queryset.filter(
+                request_id__service_id__service_department_id_id=int(department_id)
+            )
 
         service_id = request.query_params.get("service")
         if service_id and service_id.isdigit():

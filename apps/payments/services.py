@@ -254,7 +254,7 @@ def confirm_payment(payment, staff_user, data):
             step_id=current_step,
             action_by_user_id=staff_user,
             action="PAYMENT_CONFIRM",
-            remarks=values["remarks"] or "Offline payment verified.",
+            remarks=values["remarks"],
         )
         AuditLog.log(
             request=None,

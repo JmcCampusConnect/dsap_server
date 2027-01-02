@@ -112,7 +112,7 @@ class RequestFieldValue(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = 'request_field_value'
+        db_table = 'request_form_value'
 
     def __str__(self):
         return f"{self.request_id} - {self.field_id}"
@@ -144,4 +144,4 @@ class RequestFeeLine(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = 'request_fee_line'
+        db_table = 'request_fee'

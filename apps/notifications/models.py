@@ -67,7 +67,7 @@ class InAppNotification(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = "in_app_notification"
+        db_table = "notification_log"
         ordering = ["-created_at", "-id"]
         constraints = [
             models.UniqueConstraint(

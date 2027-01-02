@@ -35,7 +35,7 @@ class WorkflowStep(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = 'workflow_step'
+        db_table = 'service_workflow_step'
         unique_together = (('service_id', 'step_order'),)
         ordering = ['step_order', 'id']
 
@@ -81,9 +81,12 @@ class WorkflowHistory(models.Model):
     action_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = 'workflow_history'
+        db_table = 'request_workflow_history'
         indexes = [
-            models.Index(fields=['request_id', 'action_at']),
+            models.Index(
+                fields=['request_id', 'action_at'],
+                name='workflow_hi_request_44400b_idx',
+            ),
         ]
 
     def __str__(self):
